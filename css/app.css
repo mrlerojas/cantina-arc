@@ -312,3 +312,7 @@ tr.clickable:hover td { background: #f8f9fb; }
 
 /* ---------- Ganancia en la ficha de producto ---------- */
 .ganancia { margin-top: -6px; min-height: 1.2em; }
+
+/* ---------- Precio ajustable en el pedido ---------- */
+.precio-linea { display: flex; align-items: center; gap: 2px; margin-top: 4px; color: var(--muted); }
+.precio-linea input { width: 92px; min-height: 30px; padding: 4px 6px; }
