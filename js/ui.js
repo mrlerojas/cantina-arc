@@ -151,6 +151,7 @@ export function lineEditor(container, { productos, rows = [], cols = {}, onChang
       <div class="table-wrap"><table class="lines">
         <thead><tr><th>Producto</th><th style="width:110px">Cantidad</th>
           ${cols.precio ? `<th style="width:130px">${cols.precio}</th>` : ''}
+          ${cols.recepcion ? '<th style="width:110px">Recibida</th><th style="min-width:150px">Novedad</th>' : ''}
           ${cols.origen ? '<th style="width:140px">Origen</th>' : ''}
           ${cols.precio ? '<th class="num">Subtotal</th>' : ''}
           ${cols.info ? '<th class="num">Disponible</th>' : ''}
@@ -160,12 +161,14 @@ export function lineEditor(container, { productos, rows = [], cols = {}, onChang
             <td><select data-k="producto_id">${opts(r.producto_id)}</select></td>
             <td><input type="number" step="any" min="0" inputmode="decimal" data-k="cantidad" value="${r.cantidad}"></td>
             ${cols.precio ? `<td><input type="number" step="any" min="0" inputmode="decimal" data-k="precio" value="${r.precio}"></td>` : ''}
+            ${cols.recepcion ? `<td><input type="number" step="any" min="0" inputmode="decimal" data-k="recibida" value="${r.recibida ?? ''}" placeholder="= facturada"></td>
+              <td><input data-k="novedad" value="${esc(r.novedad || '')}" placeholder="Faltante, avería…"></td>` : ''}
             ${cols.origen ? `<td><select data-k="origen">${Object.entries(ORIGENES).map(([k, v]) => `<option value="${k}" ${r.origen === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>` : ''}
             ${cols.precio ? `<td class="num" data-sub>${money((+r.cantidad || 0) * (+r.precio || 0))}</td>` : ''}
             ${cols.info ? `<td class="num small muted" data-info>${r.producto_id ? cols.info(r) : ''}</td>` : ''}
             <td><button class="ghost sm" data-del title="Quitar">✕</button></td>
           </tr>`).join('')}</tbody>
-        ${cols.precio ? `<tfoot><tr class="total"><td colspan="${2 + (cols.precio ? 1 : 0) + (cols.origen ? 1 : 0)}">Total</td><td class="num" data-total>${money(total())}</td><td></td></tr></tfoot>` : ''}
+        ${cols.precio ? `<tfoot><tr class="total"><td colspan="${2 + (cols.precio ? 1 : 0) + (cols.recepcion ? 2 : 0) + (cols.origen ? 1 : 0)}">Total</td><td class="num" data-total>${money(total())}</td><td></td></tr></tfoot>` : ''}
       </table></div>
       <div class="row" style="margin-top:8px"><button class="sm" data-add>+ Agregar producto</button>
         ${cols.crear ? '<button class="sm" data-crear>✚ Crear producto nuevo</button>' : ''}</div>`;
@@ -249,3 +252,58 @@ export function estadoBadge(e) {
 export function kpi(label, value, sub = '') {
   return `<div class="card kpi"><div class="label">${label}</div><div class="value">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
 }
+
+// ---------- Huellas (SHA-256 / PBKDF2) para el libro de ingreso ----------
+const _b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const _deB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+export const nuevaSal = () => _b64(crypto.getRandomValues(new Uint8Array(16)));
+export async function sha256Hex(texto) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+export async function huellaPin(pin, sal) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(pin)), 'PBKDF2', false, ['deriveBits']);
+  return _b64(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: _deB64(sal), iterations: 120000 }, k, 256));
+}
+
+// Recuadro para firmar con el dedo o el mouse. El trazo se guarda como un camino SVG pequeño
+// (coordenadas en un lienzo de 300 × 120), que se puede mostrar e imprimir sin perder calidad.
+export function padFirma(contenedor) {
+  contenedor.innerHTML = `<div class="firma-pad"><canvas></canvas><span class="firma-guia">Firme aquí</span></div>
+    <button type="button" class="ghost sm" data-borrar-firma>Borrar firma</button>`;
+  const cv = contenedor.querySelector('canvas'), guia = contenedor.querySelector('.firma-guia');
+  const W = 300, H = 120;
+  let trazos = [], actual = null;
+  const ajustar = () => {
+    const r = cv.getBoundingClientRect();
+    cv.width = Math.max(1, Math.round(r.width * devicePixelRatio)); cv.height = Math.max(1, Math.round(r.height * devicePixelRatio));
+    dibujar();
+  };
+  const dibujar = () => {
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.lineWidth = 2.2 * cv.width / W; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#14264a';
+    const sx = cv.width / W, sy = cv.height / H;
+    trazos.forEach(t => { ctx.beginPath(); t.forEach(([x, y], i) => (i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy))); if (t.length === 1) ctx.lineTo(t[0][0] * sx + 0.1, t[0][1] * sy); ctx.stroke(); });
+    guia.hidden = trazos.length > 0;
+  };
+  const punto = e => { const r = cv.getBoundingClientRect(); return [Math.round(((e.clientX - r.left) / r.width) * W), Math.round(((e.clientY - r.top) / r.height) * H)]; };
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); actual = [punto(e)]; trazos.push(actual); dibujar(); });
+  cv.addEventListener('pointermove', e => {
+    if (!actual) return;
+    const p = punto(e), u = actual[actual.length - 1];
+    if (Math.abs(p[0] - u[0]) + Math.abs(p[1] - u[1]) >= 2) { actual.push(p); dibujar(); }
+  });
+  const fin = () => { actual = null; };
+  cv.addEventListener('pointerup', fin); cv.addEventListener('pointercancel', fin);
+  contenedor.querySelector('[data-borrar-firma]').onclick = () => { trazos = []; dibujar(); };
+  new ResizeObserver(ajustar).observe(cv);
+  return {
+    vacia: () => trazos.reduce((s, t) => s + t.length, 0) < 6,
+    svgPath: () => trazos.map(t => 'M' + t.map(([x, y]) => `${x} ${y}`).join('L')).join(''),
+  };
+}
+
+export const svgFirma = (path, alto = 48) => path
+  ? `<svg class="firma-svg" viewBox="0 0 300 120" style="height:${alto}px" aria-label="Firma"><path d="${esc(path)}" fill="none" stroke="#14264a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  : '';

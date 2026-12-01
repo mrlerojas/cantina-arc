@@ -9,7 +9,7 @@ const SKEY = 'navlog_session_v1';
 export const TABLES = [
   'unidades', 'usuarios', 'productos', 'precios', 'movimientos', 'proveedores',
   'compras', 'clientes', 'ventas', 'pagos', 'gastos', 'coal_tarifas', 'coal_dias',
-  'recetas', 'menus', 'consumos', 'operacionales', 'auditoria', 'secuencias'
+  'recetas', 'menus', 'consumos', 'operacionales', 'auditoria', 'secuencias', 'firmantes'
 ];
 
 export const ROLES = {
@@ -17,6 +17,7 @@ export const ROLES = {
   supervisor: 'Supervisor / Segundo Comandante',
   cantina: 'Operador CANTINA',
   coal: 'Operador COAL',
+  guardia: 'Guardia (libro de ingreso de víveres)',
 };
 
 const ROLE_PERMS = {
@@ -24,6 +25,8 @@ const ROLE_PERMS = {
   supervisor: ['cantina.ver', 'coal.ver', 'balances', 'auditoria'],
   cantina: ['cantina.ver', 'cantina.operar'],
   coal: ['coal.ver', 'coal.operar'],
+  // Cuenta compartida de la guardia: solo registra y firma el ingreso de víveres.
+  guardia: ['coal.recibir'],
 };
 
 // Permisos adicionales asignables a cualquier usuario desde Administración.
@@ -369,7 +372,7 @@ export function licencia() {
   const vigente = l.estado === 'activa' && (dias === null || dias >= 0);
   return { aplica: true, vigente, modulos: l.modulos || {}, vence: l.vence, estado: l.estado, dias };
 }
-const PERMISOS_DE_ESCRITURA = new Set(['cantina.operar', 'coal.operar', 'anular', 'ajustes']);
+const PERMISOS_DE_ESCRITURA = new Set(['cantina.operar', 'coal.operar', 'coal.recibir', 'anular', 'ajustes']);
 
 export function can(p, u = currentUser()) {
   if (PERMISOS_DE_ESCRITURA.has(p) && !licencia().vigente) return false; // solo consulta
@@ -378,6 +381,8 @@ export function can(p, u = currentUser()) {
   if (s.has(p)) return true;
   // Quien opera un módulo también lo puede ver.
   if (p.endsWith('.ver') && s.has(p.replace('.ver', '.operar'))) return true;
+  // Quien opera COAL también puede registrar el ingreso de víveres.
+  if (p === 'coal.recibir' && s.has('coal.operar')) return true;
   return false;
 }
 
@@ -453,8 +458,13 @@ function exigirAdmin() {
 }
 
 const usuariosUnidad = un => db.usuarios.filter(x => x.unidad_id === un);
+// Cuenta de guardia: la que tiene solo el rol "guardia". No cuenta entre las 5 adicionales
+// (es compartida por todo el personal de guardia) y hay una sola por unidad.
+export const esCuentaGuardia = u => (u?.roles || []).length === 1 && u.roles[0] === 'guardia';
 const adicionalesActivos = (un, exceptoId) =>
-  usuariosUnidad(un).filter(x => x.id !== exceptoId && x.activo !== false && !x.roles.includes('admin')).length;
+  usuariosUnidad(un).filter(x => x.id !== exceptoId && x.activo !== false && !x.roles.includes('admin') && !esCuentaGuardia(x)).length;
+const hayOtraGuardia = (un, exceptoId) =>
+  usuariosUnidad(un).some(x => x.id !== exceptoId && x.activo !== false && esCuentaGuardia(x));
 const hayOtroAdmin = (un, exceptoId) =>
   usuariosUnidad(un).some(x => x.id !== exceptoId && x.activo !== false && x.roles.includes('admin'));
 
@@ -477,7 +487,10 @@ export function guardarUsuario(id, data) {
   if (u && u.id === me.id && !roles.includes('admin')) throw new Error('No puede quitarse a sí mismo el rol de administrador.');
   if (roles.includes('admin') && hayOtroAdmin(un, id)) throw new Error('La unidad ya tiene un administrador.');
   const activo = u ? u.activo !== false : true;
-  if (activo && !roles.includes('admin') && adicionalesActivos(un, id) >= MAX_ADICIONALES) {
+  if (activo && roles.length === 1 && roles[0] === 'guardia' && hayOtraGuardia(un, id)) {
+    throw new Error('La unidad ya tiene su cuenta de guardia. Use esa misma cuenta en el dispositivo de la guardia.');
+  }
+  if (activo && !roles.includes('admin') && !(roles.length === 1 && roles[0] === 'guardia') && adicionalesActivos(un, id) >= MAX_ADICIONALES) {
     throw new Error(`La unidad ya tiene ${MAX_ADICIONALES} cuentas adicionales activas.`);
   }
   const pin = data.pin ? String(data.pin) : '';
@@ -503,6 +516,8 @@ export function cambiarEstadoUsuario(id) {
   if (u.activo === false) {
     if (u.roles.includes('admin')) {
       if (hayOtroAdmin(un, u.id)) throw new Error('La unidad ya tiene un administrador.');
+    } else if (esCuentaGuardia(u)) {
+      if (hayOtraGuardia(un, u.id)) throw new Error('La unidad ya tiene otra cuenta de guardia activa.');
     } else if (adicionalesActivos(un, u.id) >= MAX_ADICIONALES) {
       throw new Error(`Ya hay ${MAX_ADICIONALES} cuentas adicionales activas. Desactive otra antes de reactivar esta.`);
     }

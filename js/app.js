@@ -11,6 +11,7 @@ import * as coal from './views/coal.js';
 import * as admin from './views/admin.js';
 import { licencias as vistaLicencias } from './views/licencias.js';
 import { importar as vistaImportar } from './views/importar.js';
+import { libro as vistaLibro } from './views/libro.js';
 
 // Los datos de demostración solo se cargan en desarrollo (ver config.js y publicar.sh).
 if (DEMO && isEmpty()) (await import('./seed.js')).seed();
@@ -37,6 +38,7 @@ const ROUTES = {
   'coal/tarifas': { t: 'Tarifas y reglas — COAL', v: coal.tarifasView, p: 'coal.ver', m: 'coal' },
   'coal/balance': { t: 'Balance COAL', v: coal.balance, p: 'balances', m: 'coal' },
   'coal/parte': { t: 'Parte diario', v: coal.parte, p: 'coal.ver', m: 'coal' },
+  'coal/libro': { t: 'Libro de ingreso de víveres', v: vistaLibro, p: 'coal.recibir', m: 'coal' },
   'proveedores': { t: 'Proveedores', v: common.proveedores, p: 'any.operar' },
   'admin/usuarios': { t: 'Usuarios y permisos', v: admin.usuarios, p: 'admin' },
   'admin/unidad': { t: 'Unidad y módulos', v: admin.unidad, p: 'admin' },
@@ -55,7 +57,7 @@ const NAV = [
   ] },
   { g: 'COAL', m: 'coal', items: [
     ['coal/dia', '🍽️', 'Registro diario'], ['coal/recetas', '📖', 'Recetas'], ['coal/productos', '🥫', 'Víveres'],
-    ['coal/compras', '📥', 'Compras'], ['coal/operacionales', '⚓', 'Víveres operacionales'], ['coal/gastos', '💸', 'Gastos'],
+    ['coal/libro', '📒', 'Libro de ingreso'], ['coal/compras', '📥', 'Compras'], ['coal/operacionales', '⚓', 'Víveres operacionales'], ['coal/gastos', '💸', 'Gastos'],
     ['coal/inventario', '📦', 'Inventario / Kardex'], ['coal/tarifas', '⚙️', 'Tarifas y reglas'],
     ['coal/parte', '📄', 'Parte diario'], ['coal/balance', '📊', 'Balance'],
   ] },
@@ -180,6 +182,8 @@ export function route() {
   if (!currentUser()) { renderLogin(document.getElementById('app'), route); return; }
   const { path, params } = parseHash();
   let r = ROUTES[path];
+  // La cuenta de guardia solo tiene el libro de ingreso: abre directamente ahí.
+  if (!path && can('coal.recibir') && !can('coal.ver') && !can('cantina.ver') && moduleOn('coal')) r = ROUTES['coal/libro'];
   renderShell();
   const view = document.getElementById('view');
   if (!allowed(r)) r = ROUTES[''];

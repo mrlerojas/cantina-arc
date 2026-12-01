@@ -128,7 +128,9 @@ export function ajusteInventario({ producto_id, cantidad, motivo, origen = 'conv
 }
 
 export function crearProducto(data, inicial) {
-  exigir(data.modulo + '.operar', data.modulo);
+  // La guardia puede crear un víver nuevo al registrar su ingreso, sin inventario inicial.
+  if (data.modulo === 'coal' && !inicial && !can('coal.operar') && can('coal.recibir')) exigir('coal.recibir', 'coal');
+  else exigir(data.modulo + '.operar', data.modulo);
   validarProducto(data.modulo, data.nombre);
   const p = insert('productos', data);
   if (data.modulo === 'cantina') setPrecio(p.id, data._precio || {});
@@ -238,26 +240,112 @@ export function anularVenta(id, motivo) {
 export const pad = n => String(n).padStart(6, '0');
 
 // ======================= PROVEEDORES, COMPRAS, GASTOS =======================
-export function registrarCompra({ modulo, proveedor_id, fecha = todayStr(), documento = '', items }) {
-  exigir(modulo + '.operar', modulo);
+// recepcion (libro de ingreso de víveres de COAL): la guardia verifica la factura contra lo que
+// llega, anota lo realmente recibido y firma. Al inventario entra lo RECIBIDO, no lo facturado.
+//   { firmante_id, fecha_hora, firma (trazo SVG), sello (SHA-256 de contenidoSello) }
+// Cada renglón puede traer recibida (vacío = igual a lo facturado) y novedad (obligatoria si difieren).
+export function registrarCompra({ modulo, proveedor_id, fecha = todayStr(), documento = '', items, recepcion = null }) {
+  if (recepcion) {
+    if (modulo !== 'coal') throw new Error('El libro de ingreso es solo para víveres de COAL.');
+    exigir('coal.recibir', 'coal');
+  } else {
+    exigir(modulo + '.operar', modulo);
+    if (modulo === 'coal' && tarifas().reglas.recepcion_guardia) {
+      throw new Error('Las compras de víveres se registran en el Libro de ingreso, con la firma de quien las recibe.');
+    }
+  }
   const lines = items.filter(i => i.producto_id && +i.cantidad > 0);
   if (!lines.length) throw new Error('Agregue al menos un producto con cantidad.');
   const clean = lines.map(i => {
     const p = get('productos', i.producto_id);
-    return { producto_id: p.id, nombre: p.nombre, unidad_medida: p.unidad_medida, cantidad: r3(i.cantidad), precio: +i.precio || 0 };
+    const l = { producto_id: p.id, nombre: p.nombre, unidad_medida: p.unidad_medida, cantidad: r3(i.cantidad), precio: +i.precio || 0 };
+    if (recepcion) {
+      l.recibida = i.recibida === '' || i.recibida === undefined || i.recibida === null ? l.cantidad : r3(i.recibida);
+      l.novedad = String(i.novedad || '').trim().slice(0, 200);
+      if (!(l.recibida >= 0)) throw new Error(`La cantidad recibida de ${p.nombre} no es válida.`);
+      if (l.recibida !== l.cantidad && !l.novedad) throw new Error(`${p.nombre}: llegó una cantidad distinta a la facturada. Anote la novedad (faltante, avería, vencido…).`);
+    }
+    return l;
   });
   const neg = clean.find(l => l.precio < 0);
   if (neg) throw new Error(`El precio de ${neg.nombre} no puede ser negativo.`);
+  if (recepcion) {
+    if (!String(documento || '').trim()) throw new Error('Indique el número de la factura.');
+    const f = get('firmantes', recepcion.firmante_id);
+    if (!f || f.estado !== 'activo') throw new Error('Seleccione quién recibe los víveres.');
+    if (!recepcion.firma || recepcion.firma.length < 20) throw new Error('Falta la firma de quien recibe.');
+    if (!recepcion.sello) throw new Error('No se pudo sellar el registro.');
+  }
   const total = r0(clean.reduce((s, l) => s + l.cantidad * l.precio, 0));
-  const c = insert('compras', { numero: nextSeq('compra'), modulo, proveedor_id, fecha, documento, items: clean, total }, { silent: true });
-  clean.forEach(l => addMov({
-    producto_id: l.producto_id, modulo, fecha, tipo: 'compra', entrada: l.cantidad, costo_unit: l.precio,
-    ref_tipo: 'compra', ref_id: c.id, detalle: `Compra #${c.numero}`,
-  }));
+  const extra = {};
+  if (recepcion) {
+    const f = get('firmantes', recepcion.firmante_id);
+    extra.recepcion = {
+      firmante_id: f.id, firmante: [f.grado, f.nombre].filter(Boolean).join(' '),
+      fecha_hora: recepcion.fecha_hora, firma: recepcion.firma, sello: recepcion.sello,
+      dispositivo: String(recepcion.dispositivo || '').slice(0, 60),
+    };
+    extra.total_recibido = r0(clean.reduce((s, l) => s + l.recibida * l.precio, 0));
+  }
+  const c = insert('compras', { numero: nextSeq('compra'), modulo, proveedor_id, fecha, documento, items: clean, total, ...extra }, { silent: true });
+  clean.forEach(l => {
+    const entra = recepcion ? l.recibida : l.cantidad;
+    if (!(entra > 0)) return;
+    addMov({
+      producto_id: l.producto_id, modulo, fecha, tipo: 'compra', entrada: entra, costo_unit: l.precio,
+      ref_tipo: 'compra', ref_id: c.id, detalle: recepcion ? `Ingreso #${c.numero} (${extra.recepcion.firmante})` : `Compra #${c.numero}`,
+    });
+  });
   save();
   const pr = get('proveedores', proveedor_id);
-  audit('Compra registrada', 'compras', c.id, `Compra #${c.numero} ${modulo.toUpperCase()} — ${pr?.nombre || 'Sin proveedor'} $${total}`);
+  if (recepcion) {
+    const nov = clean.filter(l => l.novedad).map(l => `${l.nombre}: ${l.novedad}`);
+    audit('Ingreso de víveres firmado', 'compras', c.id,
+      `Ingreso #${c.numero} — ${pr?.nombre || 'Sin proveedor'} fact. ${documento} $${total}; recibió ${extra.recepcion.firmante}` + (nov.length ? `; novedades: ${nov.join('; ')}` : ''));
+  } else {
+    audit('Compra registrada', 'compras', c.id, `Compra #${c.numero} ${modulo.toUpperCase()} — ${pr?.nombre || 'Sin proveedor'} $${total}`);
+  }
   return c;
+}
+
+// Texto que se sella (SHA-256) al firmar un ingreso. Si después cambia cualquiera de estos datos,
+// el sello deja de coincidir y el libro lo muestra como alterado.
+export function contenidoSello({ fecha, proveedor_id, documento, items, firmante_id, fecha_hora, firma }) {
+  return JSON.stringify({
+    fecha, proveedor_id: proveedor_id || null, documento: String(documento || '').trim(),
+    items: (items || []).map(i => [i.producto_id, r3(i.cantidad), r3(i.recibida === '' || i.recibida === undefined || i.recibida === null ? i.cantidad : i.recibida), +i.precio || 0, String(i.novedad || '').trim().slice(0, 200)]),
+    firmante_id, fecha_hora, firma,
+  });
+}
+
+// ---- Firmantes del libro de ingreso (personal de guardia sin cuenta en la app) ----
+// El PIN nunca se guarda: solo su huella (PBKDF2 con sal), calculada en la pantalla.
+export function guardarFirmante({ id = null, grado = '', nombre, pin_sal, pin_huella }) {
+  if (!can('admin')) throw new Error('Solo el administrador registra a quienes firman el libro.');
+  const n = String(nombre || '').trim();
+  if (!n) throw new Error('Indique el nombre de quien firma.');
+  const otro = q('firmantes', f => f.estado === 'activo' && f.id !== id && claveNombre(`${f.grado} ${f.nombre}`) === claveNombre(`${grado} ${n}`))[0];
+  if (otro) throw new Error('Ya existe un firmante con ese grado y nombre.');
+  const data = { grado: String(grado || '').trim(), nombre: n };
+  if (pin_huella) Object.assign(data, { pin_sal, pin_huella });
+  if (id) {
+    const f = update('firmantes', id, data);
+    audit(pin_huella ? 'Firmante modificado (PIN cambiado)' : 'Firmante modificado', 'firmantes', id, `${f.grado} ${f.nombre}`);
+    return f;
+  }
+  if (!pin_huella) throw new Error('Asigne un PIN a quien firma.');
+  const f = insert('firmantes', data);
+  audit('Firmante registrado', 'firmantes', f.id, `${f.grado} ${f.nombre}`);
+  return f;
+}
+
+export function cambiarEstadoFirmante(id) {
+  if (!can('admin')) throw new Error('Solo el administrador registra a quienes firman el libro.');
+  const f = get('firmantes', id);
+  if (!f) throw new Error('Firmante no encontrado.');
+  const estado = f.estado === 'activo' ? 'inactivo' : 'activo';
+  update('firmantes', id, { estado });
+  audit(estado === 'activo' ? 'Firmante activado' : 'Firmante desactivado', 'firmantes', id, `${f.grado} ${f.nombre}`);
 }
 
 export function anularCompra(id, motivo) {
@@ -266,7 +354,7 @@ export function anularCompra(id, motivo) {
   const c = exigirActivo(get('compras', id), 'La compra');
   for (const l of c.items) {
     const origen = 'convencional';
-    if (stock(l.producto_id, origen) - l.cantidad < 0) {
+    if (stock(l.producto_id, origen) - (l.recibida ?? l.cantidad) < 0) {
       throw new Error(`No se puede anular: ${l.nombre} ya fue consumido/vendido y el inventario quedaría negativo. Use un ajuste.`);
     }
   }
@@ -415,7 +503,7 @@ export const TARIFAS_DEFAULT = {
   completo: 15000, medio: 11000,
   militar: { desayuno: 5000, almuerzo: 12000, cena: 8000 },
   civil: { desayuno: 6000, almuerzo: 15000, cena: 9000 },
-  reglas: { navegando_cobra_completo: true, guardia_completo: true, puerto_fds_sin_servicio: true },
+  reglas: { navegando_cobra_completo: true, guardia_completo: true, puerto_fds_sin_servicio: true, recepcion_guardia: false },
 };
 
 export function tarifas() {
