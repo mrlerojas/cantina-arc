@@ -9,12 +9,14 @@ import {
 } from '../ui.js';
 
 // ============================ POS ============================
-const cart = { tipo: 'tripulacion', items: {}, cat: 'Todas', search: '', cliente_id: '' };
+// precios: precio ajustado a mano para esta venta, por producto (vacío = precio de la lista).
+const cart = { tipo: 'tripulacion', items: {}, precios: {}, cat: 'Todas', search: '', cliente_id: '' };
 
 export function pos(_p, el) {
   const productos = productosModulo('cantina');
   const cats = ['Todas', ...new Set(productos.map(p => p.categoria || 'General'))];
-  const precio = p => (precioVigente(p.id) || {})[cart.tipo] || 0;
+  const precioLista = p => (precioVigente(p.id) || {})[cart.tipo] || 0;
+  const precio = p => cart.precios[p.id] ?? precioLista(p);
 
   const render = () => {
     const s = cart.search.toLowerCase();
@@ -58,8 +60,11 @@ export function pos(_p, el) {
       <div class="card-head"><h2>Pedido</h2><span class="badge">${cart.tipo === 'tripulacion' ? 'Tripulación' : 'Externo'}</span></div>
       ${lines.length ? lines.map(([id, c]) => {
         const p = get('productos', id);
+        const ajustado = cart.precios[id] !== undefined && cart.precios[id] !== precioLista(p);
         return `<div class="cart-line">
-          <div><b>${esc(p.nombre)}</b><div class="small muted">${money(precio(p))} / ${esc(p.unidad_medida)}</div></div>
+          <div><b>${esc(p.nombre)}</b>
+            <label class="small precio-linea">Precio c/u $<input type="number" min="1" step="any" inputmode="numeric" value="${precio(p)}" data-precio="${id}"></label>
+            ${ajustado ? `<div class="small ${precio(p) > precioLista(p) ? 'pos' : 'neg'}">Lista ${money(precioLista(p))} · ${precio(p) > precioLista(p) ? '+' : '−'}${money(Math.abs(precio(p) - precioLista(p)))} <button class="ghost sm" data-lista="${id}">Usar lista</button></div>` : ''}</div>
           <div class="num"><b>${money(c * precio(p))}</b></div>
           <div class="qty"><button data-dec="${id}">−</button>
             <input type="number" step="any" min="0" inputmode="decimal" value="${c}" data-set="${id}" style="width:70px;min-height:30px;padding:4px 6px;text-align:center">
@@ -86,8 +91,17 @@ export function pos(_p, el) {
     root.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { changeQty(b.dataset.inc, (cart.items[b.dataset.inc] || 0) + 1); refresh(root); });
     root.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { changeQty(b.dataset.dec, (cart.items[b.dataset.dec] || 0) - 1); refresh(root); });
     root.querySelectorAll('[data-set]').forEach(i => i.onchange = () => { changeQty(i.dataset.set, +i.value || 0); refresh(root); });
-    root.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { delete cart.items[b.dataset.rm]; refresh(root); });
-    root.querySelectorAll('[data-clear]').forEach(b => b.onclick = () => { cart.items = {}; refresh(root); });
+    root.querySelectorAll('[data-precio]').forEach(i => i.onchange = () => {
+      const p = get('productos', i.dataset.precio);
+      const v = Math.round(+i.value || 0);
+      if (!(v > 0)) { toast('El precio debe ser mayor que cero.', true); delete cart.precios[p.id]; }
+      else if (v === precioLista(p)) delete cart.precios[p.id];
+      else cart.precios[p.id] = v;
+      refresh(root);
+    });
+    root.querySelectorAll('[data-lista]').forEach(b => b.onclick = () => { delete cart.precios[b.dataset.lista]; refresh(root); });
+    root.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { delete cart.items[b.dataset.rm]; delete cart.precios[b.dataset.rm]; refresh(root); });
+    root.querySelectorAll('[data-clear]').forEach(b => b.onclick = () => { cart.items = {}; cart.precios = {}; refresh(root); });
     root.querySelectorAll('[data-cobrar]').forEach(b => b.onclick = () => checkout());
   };
 
@@ -176,13 +190,13 @@ export function pos(_p, el) {
           const v = attempt(() => registrarVenta({
             tipo_precio: cart.tipo,
             cliente_id: cli.value || null,
-            items: Object.entries(cart.items).map(([producto_id, cantidad]) => ({ producto_id, cantidad })),
+            items: Object.entries(cart.items).map(([producto_id, cantidad]) => ({ producto_id, cantidad, precio: cart.precios[producto_id] })),
             forma: st.forma,
             metodo: m.querySelector('#metodo').value,
             pagado: +m.querySelector('#abono').value || 0,
           }));
           if (!v) return;
-          cart.items = {}; cart.cliente_id = '';
+          cart.items = {}; cart.precios = {}; cart.cliente_id = '';
           api.close(); render();
           toast(`Venta #${pad(v.numero)} registrada`);
           showRecibo(v, true);
