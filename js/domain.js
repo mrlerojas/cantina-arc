@@ -189,15 +189,25 @@ export function registrarVenta({ tipo_precio, cliente_id = null, items, forma, m
   if (items.some(it => !(r3(it.cantidad) > 0))) throw new Error('Las cantidades deben ser mayores que cero.');
   if (forma === 'credito' && !cliente_id) throw new Error('Una venta a crédito requiere un cliente.');
   if (forma === 'credito' && +pagado < 0) throw new Error('El abono no puede ser negativo.');
+  const ajustes = [];
   const lines = items.map(it => {
     const p = get('productos', it.producto_id);
     const pv = precioVigente(p.id, fecha);
-    const precio = pv ? pv[tipo_precio] : 0;
+    const lista = pv ? pv[tipo_precio] : 0;
+    // Precio ajustado en la venta (p. ej. venderle a un externo un poco más caro). Si no se
+    // ajusta se usa el de la lista; el de la lista queda guardado para saber cuánto se cambió.
+    let precio = lista;
+    if (it.precio !== undefined && it.precio !== null && it.precio !== '') {
+      precio = r0(it.precio);
+      if (!(precio > 0)) throw new Error(`El precio de ${p.nombre} debe ser mayor que cero.`);
+    }
     const disp = stock(p.id, 'convencional');
     if (r3(it.cantidad) > disp) throw new Error(`Inventario insuficiente de ${p.nombre}: disponible ${disp} ${p.unidad_medida}.`);
+    if (precio !== lista) ajustes.push(`${p.nombre} $${lista}→$${precio}`);
     return {
       producto_id: p.id, nombre: p.nombre, unidad_medida: p.unidad_medida,
       cantidad: r3(it.cantidad), precio, costo: costoPromedio(p.id, 'convencional'),
+      ...(precio !== lista ? { precio_lista: lista } : {}),
     };
   });
   const total = r0(lines.reduce((s, l) => s + l.cantidad * l.precio, 0));
@@ -212,7 +222,7 @@ export function registrarVenta({ tipo_precio, cliente_id = null, items, forma, m
     ref_tipo: 'venta', ref_id: venta.id, detalle: `Venta #${pad(venta.numero)}`,
   }));
   save();
-  audit('Venta registrada', 'ventas', venta.id, `Venta #${pad(venta.numero)} $${total} (${forma})`);
+  audit('Venta registrada', 'ventas', venta.id, `Venta #${pad(venta.numero)} $${total} (${forma})` + (ajustes.length ? ` · precio ajustado: ${ajustes.join(', ')}` : ''));
   return venta;
 }
 
