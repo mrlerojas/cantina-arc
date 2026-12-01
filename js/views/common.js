@@ -6,6 +6,7 @@ import {
   precioVigente, historialPrecios, setPrecio, stock, costoPromedio, kardex, crearProducto, ajusteInventario,
   registrarCompra, anularCompra, registrarGasto, anularGasto, comparativoProveedores, productosModulo, validarProducto,
   UNIDADES_MEDIDA, TIPOS_MOV, ORIGENES, valorInventario,
+  tarifas,
 } from '../domain.js';
 import {
   esc, money, fdate, fdt, qty, toast, attempt, modal, askMotivo, exportCSV, rangeBar, bindRange, periodo,
@@ -62,8 +63,9 @@ export function productos(_p, el, modulo) {
 
 // opts.enCompra: se abre desde el registro de una compra; no pide inventario inicial
 // (la cantidad entra con la compra) y devuelve el producto creado.
-function productoForm(p, modulo, done, opts = {}) {
-  const opera = can(modulo + '.operar');
+export function productoForm(p, modulo, done, opts = {}) {
+  // La guardia (libro de ingreso) puede crear un víver nuevo al recibirlo.
+  const opera = can(modulo + '.operar') || (!p && opts.enCompra && modulo === 'coal' && can('coal.recibir'));
   const pv = p ? precioVigente(p.id) || {} : {};
   const cats = [...new Set(q('productos', x => x.modulo === modulo).map(x => x.categoria).filter(Boolean))];
   let foto = p?.foto || (modulo === 'cantina' ? '📦' : '');
@@ -201,11 +203,12 @@ export function compras(_p, el, modulo) {
           <td><a href="#" data-ver="${c.id}">${c.numero}</a></td><td>${fdate(c.fecha)}</td>
           <td>${esc(get('proveedores', c.proveedor_id)?.nombre || '—')}</td><td>${esc(c.documento || '')}</td>
           <td class="small">${esc(c.items.map(i => i.nombre).join(', ')).slice(0, 80)}</td>
-          <td class="num"><b>${money(c.total)}</b></td><td class="small">${esc(userName(c.creado_por))}</td><td>${estadoBadge(c.estado)}</td>
+          <td class="num"><b>${money(c.total)}</b></td><td class="small">${esc(userName(c.creado_por))}${c.recepcion ? `<br><span class="muted">Recibió: ${esc(c.recepcion.firmante)}</span>` : ''}</td><td>${estadoBadge(c.estado)}</td>
           <td>${c.estado === 'activo' && can('anular') ? `<button class="sm danger" data-anular="${c.id}">Anular</button>` : ''}</td></tr>`).join('') || emptyRow(9)}</tbody>
       </table></div></div>`;
     bindRange(el, st, render);
-    el.querySelector('#nueva')?.addEventListener('click', () => compraForm(modulo, render));
+    // Con la regla de recepción por la guardia, las compras de víveres se registran en el libro de ingreso.
+    el.querySelector('#nueva')?.addEventListener('click', () => (modulo === 'coal' && tarifas().reglas.recepcion_guardia ? (location.hash = '#/coal/libro') : compraForm(modulo, render)));
     el.querySelectorAll('[data-ver]').forEach(a => a.onclick = e => { e.preventDefault(); compraDetalle(get('compras', a.dataset.ver)); });
     el.querySelectorAll('[data-anular]').forEach(b => b.onclick = async () => {
       const motivo = await askMotivo('Anular compra');
@@ -224,13 +227,14 @@ function compraDetalle(c) {
     title: `Compra #${c.numero}`,
     body: `<p>${fdate(c.fecha)} · ${esc(get('proveedores', c.proveedor_id)?.nombre || 'Sin proveedor')} ${c.documento ? '· Doc. ' + esc(c.documento) : ''}</p>
       <table><thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Precio</th><th class="num">Subtotal</th></tr></thead>
-      <tbody>${c.items.map(i => `<tr><td>${esc(i.nombre)}</td><td class="num">${qty(i.cantidad)} ${esc(i.unidad_medida)}</td><td class="num">${money(i.precio)}</td><td class="num">${money(i.cantidad * i.precio)}</td></tr>`).join('')}
+      <tbody>${c.items.map(i => `<tr><td>${esc(i.nombre)}${i.recibida !== undefined && i.recibida !== i.cantidad ? `<br><span class="small neg">Recibido ${qty(i.recibida)}: ${esc(i.novedad || '')}</span>` : ''}</td><td class="num">${qty(i.cantidad)} ${esc(i.unidad_medida)}</td><td class="num">${money(i.precio)}</td><td class="num">${money(i.cantidad * i.precio)}</td></tr>`).join('')}
       <tr class="total"><td colspan="3">Total</td><td class="num">${money(c.total)}</td></tr></tbody></table>
+      ${c.recepcion ? `<p class="small">Recibió <b>${esc(c.recepcion.firmante)}</b> · ${fdt(c.recepcion.fecha_hora)} · <a href="#/coal/libro">Ver en el libro de ingreso</a></p>` : ''}
       <p class="small muted">Registrada por ${esc(userName(c.creado_por))} · ${fdt(c.creado_en)}${c.estado === 'anulado' ? ` · <b class="neg">Anulada: ${esc(c.motivo)}</b>` : ''}</p>`,
   });
 }
 
-function ultimoPrecio(producto_id, proveedor_id) {
+export function ultimoPrecio(producto_id, proveedor_id) {
   const cs = q('compras', c => c.estado === 'activo' && (!proveedor_id || c.proveedor_id === proveedor_id))
     .sort((a, b) => b.fecha.localeCompare(a.fecha));
   for (const c of cs) { const i = c.items.find(x => x.producto_id === producto_id); if (i) return i.precio; }
@@ -518,7 +522,7 @@ export function proveedorForm(p, done, pre = {}) {
     onMount: (m, api) => m.querySelector('#ok').onclick = () => {
       const f = m.querySelector('#pf'); if (!f.reportValidity()) return;
       const data = { nombre: f.nombre.value.trim(), contacto: f.contacto.value.trim(), telefono: f.telefono.value.trim(), notas: f.notas.value.trim() };
-      if (!can('cantina.operar') && !can('coal.operar')) return toast('No tiene permiso para realizar esta acción.', true);
+      if (!can('cantina.operar') && !can('coal.operar') && !can('coal.recibir')) return toast('No tiene permiso para realizar esta acción.', true);
       const row = p ? update('proveedores', p.id, data) : insert('proveedores', data);
       audit(p ? 'Proveedor modificado' : 'Proveedor creado', 'proveedores', row.id, row.nombre);
       api.close(); done && done(row);

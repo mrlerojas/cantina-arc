@@ -352,6 +352,9 @@ export function tarifasView(_p, el) {
           <label class="check"><input type="checkbox" name="guardia_completo" ${t.reglas.guardia_completo ? 'checked' : ''} ${edit ? '' : 'disabled'}> El personal de guardia se cobra completo</label>
           <label class="check"><input type="checkbox" name="puerto_fds_sin_servicio" ${t.reglas.puerto_fds_sin_servicio ? 'checked' : ''} ${edit ? '' : 'disabled'}> En puerto los fines de semana, por defecto no se prepara comida</label>
         </div></div>
+      <div class="card"><h2 style="margin-bottom:12px">Ingreso de víveres</h2>
+        <label class="check"><input type="checkbox" name="recepcion_guardia" ${t.reglas.recepcion_guardia ? 'checked' : ''} ${edit ? '' : 'disabled'}> Exigir firma de la guardia: las compras de víveres solo entran al inventario cuando quien está de guardia las registra en el <a href="#/coal/libro">Libro de ingreso</a> y firma</label>
+      </div>
       ${edit ? '<div class="row end"><button class="primary lg">Guardar tarifas</button></div>' : ''}
     </form>`;
   el.querySelector('#tf').onsubmit = e => {
@@ -361,7 +364,7 @@ export function tarifasView(_p, el) {
       completo: n0(f.completo.value), medio: n0(f.medio.value),
       militar: { desayuno: n0(f.m_desayuno.value), almuerzo: n0(f.m_almuerzo.value), cena: n0(f.m_cena.value) },
       civil: { desayuno: n0(f.c_desayuno.value), almuerzo: n0(f.c_almuerzo.value), cena: n0(f.c_cena.value) },
-      reglas: { navegando_cobra_completo: f.navegando_cobra_completo.checked, guardia_completo: f.guardia_completo.checked, puerto_fds_sin_servicio: f.puerto_fds_sin_servicio.checked },
+      reglas: { navegando_cobra_completo: f.navegando_cobra_completo.checked, guardia_completo: f.guardia_completo.checked, puerto_fds_sin_servicio: f.puerto_fds_sin_servicio.checked, recepcion_guardia: f.recepcion_guardia.checked },
     });
     toast('Tarifas guardadas. Aplican a los cálculos desde ahora.');
   };

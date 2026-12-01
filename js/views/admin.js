@@ -1,6 +1,6 @@
 import {
   q, db, currentUser, currentUnit, audit, ROLES, EXTRA_PERMS, MAX_ADICIONALES, exportUnit, importUnit, todayStr,
-  guardarUsuario, cambiarEstadoUsuario, guardarUnidad, esUnidadNube, licencia, espacio, guardadoEnDisco,
+  guardarUsuario, cambiarEstadoUsuario, guardarUnidad, esUnidadNube, licencia, espacio, guardadoEnDisco, esCuentaGuardia,
 } from '../store.js';
 import { esc, fdt, toast, modal, exportCSV, download, emptyRow, rangeBar, bindRange, periodo, attempt } from '../ui.js';
 import * as cloud from '../cloud.js';
@@ -16,11 +16,12 @@ export function usuarios(_p, el) {
   const render = () => {
     const un = currentUnit();
     const us = db.usuarios.filter(u => u.unidad_id === un.id);
-    const adicionales = us.filter(u => u.activo !== false && !u.roles.includes('admin')).length;
+    const adicionales = us.filter(u => u.activo !== false && !u.roles.includes('admin') && !esCuentaGuardia(u)).length;
+    const guardia = us.some(u => u.activo !== false && esCuentaGuardia(u));
     el.innerHTML = `
       <div class="card">
-        <div class="card-head"><div><h2>Usuarios de la unidad</h2><div class="small muted">1 administrador y hasta ${MAX_ADICIONALES} cuentas adicionales (${adicionales}/${MAX_ADICIONALES} en uso). Una persona puede tener varios roles.</div></div>
-          <button class="primary" id="nuevo" ${adicionales >= MAX_ADICIONALES ? 'disabled' : ''}>+ Nuevo usuario</button></div>
+        <div class="card-head"><div><h2>Usuarios de la unidad</h2><div class="small muted">1 administrador, hasta ${MAX_ADICIONALES} cuentas adicionales (${adicionales}/${MAX_ADICIONALES} en uso) y 1 cuenta de guardia (${guardia ? 'creada' : 'disponible'}). La cuenta de guardia es la que tiene solo el rol Guardia y la comparte todo el personal de guardia. Una persona puede tener varios roles.</div></div>
+          <button class="primary" id="nuevo" ${adicionales >= MAX_ADICIONALES && guardia ? 'disabled' : ''}>+ Nuevo usuario</button></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Usuario</th><th>Teléfono</th><th>Roles</th><th>Permisos adicionales</th><th>Estado</th></tr></thead>
           <tbody>${us.map(u => `<tr class="clickable" data-id="${u.id}"><td><b>${esc([u.grado, u.nombre].filter(Boolean).join(' '))}</b></td><td>${esc(u.telefono)}</td>
@@ -36,6 +37,7 @@ export function usuarios(_p, el) {
           <tr><td>Supervisor / Segundo Comandante</td><td>Consultar</td><td>Consultar</td><td>✔</td><td>Configurable</td><td>✔</td><td>—</td></tr>
           <tr><td>Operador CANTINA</td><td>Operar</td><td>—</td><td>Configurable</td><td>Configurable</td><td>Configurable</td><td>—</td></tr>
           <tr><td>Operador COAL</td><td>—</td><td>Operar</td><td>Configurable</td><td>Configurable</td><td>Configurable</td><td>—</td></tr>
+          <tr><td>Guardia (cuenta compartida)</td><td>—</td><td>Solo libro de ingreso</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
         </tbody></table></div></div>`;
     el.querySelector('#nuevo').onclick = () => userForm(null, render);
     el.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => userForm(db.usuarios.find(u => u.id === tr.dataset.id), render));
