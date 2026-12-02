@@ -88,7 +88,7 @@ function anularMovsRef(ref_tipo, ref_id) {
 
 export const TIPOS_MOV = {
   inicial: 'Inventario inicial', compra: 'Compra', venta: 'Venta', consumo: 'Consumo COAL',
-  operacional: 'Víveres operacionales', ajuste: 'Ajuste autorizado',
+  operacional: 'Víveres operacionales', ajuste: 'Ajuste autorizado', corte: 'Corte de inventario',
 };
 
 export function kardex(producto_id, origen) {
@@ -125,6 +125,106 @@ export function ajusteInventario({ producto_id, cantidad, motivo, origen = 'conv
   const p = get('productos', producto_id);
   audit('Ajuste de inventario', 'movimientos', m.id, `${p.nombre}: ${c > 0 ? '+' : ''}${c} ${p.unidad_medida}`, motivo);
   return m;
+}
+
+// ======================= CORTE DE INVENTARIO =======================
+// Conteo físico a una fecha de corte. Cada diferencia contra el sistema queda como movimiento
+// "corte" a esa fecha: las faltas son bajas (pérdidas) con su motivo y las sobras, sobrantes.
+// Solo se registran los productos contados (se puede contar todo o solo lo que tuvo novedad).
+export const TIPOS_BAJA = {
+  vencido: 'Vencido', danado: 'Dañado / averiado', danado_transporte: 'Dañado en transporte',
+  faltante: 'Faltante (no aparece)', otro: 'Otro',
+};
+export const tipoCorteNombre = t => (t === 'sobrante' ? 'Sobrante' : TIPOS_BAJA[t] || t || '');
+
+// Existencia con los movimientos hasta la fecha indicada (inclusive).
+export function stockHasta(producto_id, origen, fecha) {
+  return r3(activeMovs(producto_id, origen).filter(m => m.fecha <= fecha)
+    .reduce((s, m) => s + (m.entrada || 0) - (m.salida || 0), 0));
+}
+
+export function registrarCorte({ modulo, fecha = todayStr(), notas = '', lineas = [] }) {
+  exigir('ajustes', modulo);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha || '')) throw new Error('Indique la fecha de corte.');
+  if (fecha > todayStr()) throw new Error('La fecha de corte no puede ser futura.');
+  const vistos = new Set();
+  const items = [];
+  for (const l of lineas) {
+    if (l.contado === '' || l.contado == null) continue;
+    const p = get('productos', l.producto_id);
+    if (!p || p.modulo !== modulo) throw new Error('Producto no válido para este módulo.');
+    const origen = modulo === 'coal' && l.origen === 'operacional' ? 'operacional' : 'convencional';
+    const clave = p.id + '|' + origen;
+    if (vistos.has(clave)) throw new Error(`${p.nombre} está repetido en el conteo.`);
+    vistos.add(clave);
+    const contado = r3(l.contado);
+    if (!Number.isFinite(+l.contado) || contado < 0) throw new Error(`La cantidad contada de ${p.nombre} no es válida.`);
+    const sistema = stockHasta(p.id, origen, fecha);
+    const diferencia = r3(contado - sistema);
+    const nota = String(l.nota || '').trim();
+    let tipo = '';
+    if (diferencia < 0) {
+      tipo = l.tipo;
+      if (!TIPOS_BAJA[tipo]) throw new Error(`Indique el motivo de la baja de ${p.nombre}.`);
+      if (tipo === 'otro' && !nota) throw new Error(`Describa el motivo "Otro" de ${p.nombre}.`);
+      if (stock(p.id, origen) + diferencia < 0) {
+        throw new Error(`${p.nombre}: después del ${fdate(fecha)} ya salieron unidades que, según el conteo, no existían; la existencia quedaría negativa. Revise las ventas o consumos posteriores o use una fecha de corte más reciente.`);
+      }
+    } else if (diferencia > 0) tipo = 'sobrante';
+    const costo = costoPromedio(p.id, origen);
+    items.push({
+      producto_id: p.id, nombre: p.nombre, unidad_medida: p.unidad_medida, origen,
+      sistema, contado, diferencia, tipo, nota, costo, valor: r0(diferencia * costo),
+    });
+  }
+  if (!items.length) throw new Error('Registre la cantidad contada de al menos un producto.');
+  const bajas = {};
+  items.filter(i => i.diferencia < 0).forEach(i => { bajas[i.tipo] = (bajas[i.tipo] || 0) - i.valor; });
+  const total_bajas = items.filter(i => i.diferencia < 0).reduce((s, i) => s - i.valor, 0);
+  const total_sobrantes = items.filter(i => i.diferencia > 0).reduce((s, i) => s + i.valor, 0);
+  const c = insert('cortes', {
+    numero: nextSeq('corte_' + modulo), modulo, fecha, notas: String(notas || '').trim(), items, bajas, total_bajas, total_sobrantes,
+  }, { silent: true });
+  items.filter(i => i.diferencia).forEach(i => addMov({
+    producto_id: i.producto_id, origen: i.origen, fecha, tipo: 'corte',
+    entrada: i.diferencia > 0 ? i.diferencia : 0, salida: i.diferencia < 0 ? -i.diferencia : 0, costo_unit: i.costo,
+    ref_tipo: 'corte', ref_id: c.id, detalle: `Corte #${c.numero}: ${tipoCorteNombre(i.tipo)}${i.nota ? ' — ' + i.nota : ''}`,
+  }));
+  save();
+  audit('Corte de inventario', 'cortes', c.id,
+    `Corte #${c.numero} ${modulo.toUpperCase()} al ${fecha}: ${items.length} productos contados, bajas $${total_bajas}, sobrantes $${total_sobrantes}`);
+  return c;
+}
+
+export function anularCorte(id, motivo) {
+  if (!motivo) throw new Error('Indique el motivo de la anulación.');
+  const c = exigirActivo(get('cortes', id), 'El corte');
+  exigir('anular', c.modulo);
+  for (const i of c.items) {
+    if (i.diferencia > 0 && stock(i.producto_id, i.origen) - i.diferencia < 0) {
+      throw new Error(`No se puede anular: el sobrante de ${i.nombre} ya salió del inventario y la existencia quedaría negativa.`);
+    }
+  }
+  anularMovsRef('corte', id);
+  update('cortes', id, { estado: 'anulado', motivo });
+  audit('Anulación de corte de inventario', 'cortes', id, `Corte #${c.numero} ${c.modulo.toUpperCase()} al ${c.fecha}`, motivo);
+}
+
+// Bajas y sobrantes de los cortes dentro de un periodo (a costo).
+export function perdidasCorte(modulo, d1, d2, origen) {
+  const porTipo = {};
+  let bajas = 0, sobrantes = 0;
+  movsRango(modulo, d1, d2, origen).filter(m => m.tipo === 'corte').forEach(m => {
+    if (m.salida) {
+      const v = m.salida * (m.costo_unit || 0);
+      const c = get('cortes', m.ref_id);
+      const t = c?.items.find(i => i.producto_id === m.producto_id && i.origen === m.origen)?.tipo || 'otro';
+      porTipo[t] = (porTipo[t] || 0) + v;
+      bajas += v;
+    }
+    if (m.entrada) sobrantes += m.entrada * (m.costo_unit || 0);
+  });
+  return { bajas, sobrantes, neto: bajas - sobrantes, porTipo };
 }
 
 export function crearProducto(data, inicial) {
@@ -486,13 +586,15 @@ export function balanceCantina(d1, d2) {
 
   const ventasTot = vt + ve;
   const utilidadBruta = ventasTot - costoVentas;
+  const perdidas = perdidasCorte('cantina', d1, d2);
   return {
     d1, d2, numVentas: ventas.length,
     ingresos: { tripulacion: vt, externos: ve, total: ventasTot },
     egresos: { compras: totalCompras, gastos: totalGastos, total: totalCompras + totalGastos },
     inventario: { inicial: invIni, entradas, salidas, final: invFin },
     cxc: { inicial: cxcIni, nuevos: nuevosCreditos, pagos, final: cxcFin },
-    resultado: { ventas: ventasTot, costo: costoVentas, utilidadBruta, gastos: totalGastos, ganancia: utilidadBruta - totalGastos },
+    perdidas,
+    resultado: { ventas: ventasTot, costo: costoVentas, utilidadBruta, gastos: totalGastos, bajas: perdidas.bajas, sobrantes: perdidas.sobrantes, ganancia: utilidadBruta - totalGastos - perdidas.neto },
     caja: { recaudoVentas, pagos, total: recaudoVentas + pagos, porMetodo, egresos: totalCompras + totalGastos, neto: recaudoVentas + pagos - totalCompras - totalGastos },
     gastosDetalle: gastos, compras,
   };
@@ -708,8 +810,10 @@ export function balanceCoal(d1, d2) {
   const conv = sum('conv'), oper = sum('oper');
   const diasServicio = dias.filter(d => d.personas > 0).length;
   const totalGastos = gastos.reduce((s, g) => s + g.valor, 0);
+  const pConv = perdidasCorte('coal', d1, d2, 'convencional'), pOper = perdidasCorte('coal', d1, d2, 'operacional');
   return {
     d1, d2, dias, diasServicio, personasDia,
+    perdidas: { conv: pConv, oper: pOper },
     promedioPersonas: diasServicio ? personasDia / diasServicio : 0,
     aportes,
     viveres: {
@@ -732,10 +836,10 @@ export function balanceCoal(d1, d2) {
     },
     resultado: {
       aportes: aportes.total,
-      costoAlimentacion: conv + totalGastos,
-      diferencia: aportes.total - conv - totalGastos,
-      costoEconomico: conv + oper + totalGastos,
-      diferenciaEconomica: aportes.total - conv - oper - totalGastos,
+      costoAlimentacion: conv + totalGastos + pConv.neto,
+      diferencia: aportes.total - conv - totalGastos - pConv.neto,
+      costoEconomico: conv + oper + totalGastos + pConv.neto + pOper.neto,
+      diferenciaEconomica: aportes.total - conv - oper - totalGastos - pConv.neto - pOper.neto,
     },
   };
 }

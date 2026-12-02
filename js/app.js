@@ -12,6 +12,7 @@ import * as admin from './views/admin.js';
 import { licencias as vistaLicencias } from './views/licencias.js';
 import { importar as vistaImportar } from './views/importar.js';
 import { libro as vistaLibro } from './views/libro.js';
+import { cortes as vistaCortes } from './views/cortes.js';
 
 // Los datos de demostración solo se cargan en desarrollo (ver config.js y publicar.sh).
 if (DEMO && isEmpty()) (await import('./seed.js')).seed();
@@ -27,6 +28,7 @@ const ROUTES = {
   'cantina/compras': { t: 'Compras — CANTINA', v: (p, el) => common.compras(p, el, 'cantina'), p: 'cantina.ver', m: 'cantina' },
   'cantina/gastos': { t: 'Gastos — CANTINA', v: (p, el) => common.gastos(p, el, 'cantina'), p: 'cantina.ver', m: 'cantina' },
   'cantina/inventario': { t: 'Inventario y Kardex — CANTINA', v: (p, el) => common.inventario(p, el, 'cantina'), p: 'cantina.ver', m: 'cantina' },
+  'cantina/cortes': { t: 'Corte de inventario — CANTINA', v: (p, el) => vistaCortes(p, el, 'cantina'), p: 'cantina.ver', m: 'cantina' },
   'cantina/balance': { t: 'Balance CANTINA', v: cantina.balance, p: 'balances', m: 'cantina' },
   'coal/dia': { t: 'Registro diario — COAL', v: coal.dia, p: 'coal.ver', m: 'coal' },
   'coal/recetas': { t: 'Recetas', v: coal.recetas, p: 'coal.ver', m: 'coal' },
@@ -35,6 +37,7 @@ const ROUTES = {
   'coal/gastos': { t: 'Gastos — COAL', v: (p, el) => common.gastos(p, el, 'coal'), p: 'coal.ver', m: 'coal' },
   'coal/productos': { t: 'Víveres — COAL', v: (p, el) => common.productos(p, el, 'coal'), p: 'coal.ver', m: 'coal' },
   'coal/inventario': { t: 'Inventario y Kardex — COAL', v: (p, el) => common.inventario(p, el, 'coal'), p: 'coal.ver', m: 'coal' },
+  'coal/cortes': { t: 'Corte de inventario — COAL', v: (p, el) => vistaCortes(p, el, 'coal'), p: 'coal.ver', m: 'coal' },
   'coal/tarifas': { t: 'Tarifas y reglas — COAL', v: coal.tarifasView, p: 'coal.ver', m: 'coal' },
   'coal/balance': { t: 'Balance COAL', v: coal.balance, p: 'balances', m: 'coal' },
   'coal/parte': { t: 'Parte diario', v: coal.parte, p: 'coal.ver', m: 'coal' },
@@ -53,12 +56,12 @@ const NAV = [
   { g: 'CANTINA', m: 'cantina', items: [
     ['cantina/pos', '🛒', 'Registrar venta'], ['cantina/ventas', '🧾', 'Ventas'], ['cantina/clientes', '👥', 'Clientes y créditos'],
     ['cantina/productos', '🏷️', 'Productos y precios'], ['cantina/compras', '📥', 'Compras'], ['cantina/gastos', '💸', 'Gastos'],
-    ['cantina/inventario', '📦', 'Inventario / Kardex'], ['cantina/balance', '📊', 'Balance'],
+    ['cantina/inventario', '📦', 'Inventario / Kardex'], ['cantina/cortes', '📋', 'Corte de inventario'], ['cantina/balance', '📊', 'Balance'],
   ] },
   { g: 'COAL', m: 'coal', items: [
     ['coal/dia', '🍽️', 'Registro diario'], ['coal/recetas', '📖', 'Recetas'], ['coal/productos', '🥫', 'Víveres'],
     ['coal/libro', '📒', 'Libro de ingreso'], ['coal/compras', '📥', 'Compras'], ['coal/operacionales', '⚓', 'Víveres operacionales'], ['coal/gastos', '💸', 'Gastos'],
-    ['coal/inventario', '📦', 'Inventario / Kardex'], ['coal/tarifas', '⚙️', 'Tarifas y reglas'],
+    ['coal/inventario', '📦', 'Inventario / Kardex'], ['coal/cortes', '📋', 'Corte de inventario'], ['coal/tarifas', '⚙️', 'Tarifas y reglas'],
     ['coal/parte', '📄', 'Parte diario'], ['coal/balance', '📊', 'Balance'],
   ] },
   { g: 'GENERAL', items: [['proveedores', '🚚', 'Proveedores']] },
