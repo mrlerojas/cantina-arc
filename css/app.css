@@ -328,3 +328,21 @@ tr.clickable:hover td { background: #f8f9fb; }
 .libro-reg { border: 1px solid #999; padding: 8px; margin: 0 0 10px; page-break-inside: avoid; }
 .libro-reg table { width: 100%; margin: 6px 0; }
 .libro-firma { display: flex; align-items: center; gap: 12px; }
+
+/* Corte de inventario */
+.corte-tabla td { vertical-align: middle; }
+.corte-tabla tr.falta-motivo select { border-color: var(--bad); }
+.corte-tabla select, .corte-tabla input[type=text] { padding: 6px 8px; }
+.corte-tabla .solo-movil { display: none; }
+@media (max-width: 700px) {
+  .corte-tabla thead { display: none; }
+  .corte-tabla tr[data-k] { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 10px; align-items: center; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  .corte-tabla tr[data-k] td { border: 0; padding: 0; }
+  .corte-tabla tr[data-k] td:nth-child(1) { grid-column: 1 / -1; }
+  .corte-tabla tr[data-k] td:nth-child(2) { text-align: left; }
+  .corte-tabla tr[data-k] td:nth-child(3) input { width: 100% !important; }
+  .corte-tabla tr[data-k] td:nth-child(5), .corte-tabla tr[data-k] td:nth-child(6) { grid-column: 1 / -1; }
+  .corte-tabla tr[data-k] td:nth-child(5) select, .corte-tabla tr[data-k] td:nth-child(6) input { width: 100%; }
+  .corte-tabla tr[data-k]:not(.con-dif) td:nth-child(5), .corte-tabla tr[data-k]:not(.con-dif) td:nth-child(6) { display: none; }
+  .corte-tabla .solo-movil { display: inline; }
+}
