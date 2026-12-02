@@ -2,7 +2,7 @@ import { q, get, can, currentUnit, todayStr, addDays, userName } from '../store.
 import {
   tarifas, guardarTarifas, diaCoal, guardarDia, aportesDia, personasDia, esFinDeSemana, recetasActivas, guardarReceta,
   costoReceta, guardarMenu, registrarConsumo, anularConsumo, registrarOperacional, anularOperacional, resumenCoalDia,
-  balanceCoal, stock, costoPromedio, productosModulo, valorInventario, COMIDAS, ORIGENES, r3,
+  balanceCoal, stock, costoPromedio, productosModulo, valorInventario, COMIDAS, ORIGENES, r3, tipoCorteNombre,
 } from '../domain.js';
 import {
   esc, money, fdate, fdt, qty, toast, attempt, modal, askMotivo, exportCSV, printDoc, rangeBar, bindRange, periodo,
@@ -407,6 +407,13 @@ export function balance(_p, el) {
   render();
 }
 
+// Bajas y sobrantes de los cortes de inventario del periodo (solo si los hubo).
+function perdidasCoal(p, cual) {
+  if (!p.bajas && !p.sobrantes) return '';
+  return (p.bajas ? `<tr><td>(−) Bajas de víveres ${cual} <a class="small" href="#/coal/cortes">(cortes)</a></td><td class="num neg">${money(p.bajas)}</td></tr>` : '')
+    + Object.entries(p.porTipo).map(([k, v]) => `<tr><td class="small muted" style="padding-left:20px">${esc(tipoCorteNombre(k))}</td><td class="num small muted">${money(v)}</td></tr>`).join('')
+    + (p.sobrantes ? `<tr><td>(+) Sobrantes de víveres ${cual}</td><td class="num">${money(p.sobrantes)}</td></tr>` : '');
+}
 function balanceHTML(b) {
   const tr = (l, v, cls = '') => `<tr class="${cls}"><td>${l}</td><td class="num">${money(v)}</td></tr>`;
   const sec = (t, rows) => `<div class="card"><h3 style="margin-bottom:8px">${t}</h3><table><tbody>${rows}</tbody></table></div>`;
@@ -414,8 +421,8 @@ function balanceHTML(b) {
     <div class="stack">
       ${sec('Ingresos / aportes', tr('Tripulación', b.aportes.tripulacion) + tr('Militares', b.aportes.militares) + tr('Civiles', b.aportes.civiles) + tr('Total aportes', b.aportes.total, 'total'))}
       ${sec('Víveres recibidos', tr('Comprados (convencionales)', b.viveres.comprados) + tr('Operacionales (valor planilla)', b.viveres.operacionales) + tr('Total', b.viveres.comprados + b.viveres.operacionales, 'total'))}
-      ${sec('Resultado', tr('Aportes recibidos', b.resultado.aportes) + tr('(−) Víveres convencionales consumidos', b.consumo.conv) + tr('(−) Gastos COAL', b.gastos) + tr('Diferencia', b.resultado.diferencia, 'total')
-        + tr('(−) Valor víveres operacionales', b.consumo.oper) + tr('Diferencia económica (costo real)', b.resultado.diferenciaEconomica, 'total'))}
+      ${sec('Resultado', tr('Aportes recibidos', b.resultado.aportes) + tr('(−) Víveres convencionales consumidos', b.consumo.conv) + tr('(−) Gastos COAL', b.gastos) + perdidasCoal(b.perdidas.conv, 'convencionales') + tr('Diferencia', b.resultado.diferencia, 'total')
+        + tr('(−) Valor víveres operacionales', b.consumo.oper) + perdidasCoal(b.perdidas.oper, 'operacionales') + tr('Diferencia económica (costo real)', b.resultado.diferenciaEconomica, 'total'))}
     </div>
     <div class="stack">
       <div class="card"><h3 style="margin-bottom:8px">Consumo por comida</h3><table>

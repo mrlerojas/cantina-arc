@@ -436,7 +436,7 @@ export function inventario(_p, el, modulo) {
       </div>
       <div class="card">
         <div class="card-head"><input type="search" id="s" placeholder="Buscar" value="${esc(st.s)}" style="max-width:280px">
-          <div class="row"><button id="csv">Exportar Excel</button></div></div>
+          <div class="row"><a class="btn" href="#/${modulo}/cortes">📋 Corte de inventario</a><button id="csv">Exportar Excel</button></div></div>
         <p class="small muted" style="margin-top:0">Toque un producto para ver su Kardex${can('ajustes') ? ' o registrar un ajuste autorizado' : ''}.</p>
         <div class="table-wrap"><table>
           <thead><tr><th>Producto</th><th>Unidad</th><th class="num">${modulo === 'coal' ? 'Convencional' : 'Existencia'}</th>${modulo === 'coal' ? '<th class="num">Operacional</th>' : ''}<th class="num">Costo prom.</th><th class="num">Valor</th><th class="num">Mínimo</th></tr></thead>

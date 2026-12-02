@@ -1,7 +1,7 @@
 import { q, get, insert, update, can, currentUnit, todayStr, audit, userName } from '../store.js';
 import {
   precioVigente, stock, registrarVenta, anularVenta, saldoCliente, registrarPago, anularPago, nombreCliente,
-  reciboTexto, estadoCuentaTexto, waLink, balanceCantina, METODOS_PAGO, pad, productosModulo, ajustarSaldoAnterior,
+  reciboTexto, estadoCuentaTexto, waLink, balanceCantina, METODOS_PAGO, pad, productosModulo, ajustarSaldoAnterior, tipoCorteNombre,
 } from '../domain.js';
 import {
   esc, money, fdate, fdt, qty, toast, attempt, modal, askMotivo, exportCSV, printDoc, rangeBar, bindRange,
@@ -471,11 +471,18 @@ function balanceRows(b) {
     [], ['EGRESOS'], ['Compras', b.egresos.compras], ['Gastos', b.egresos.gastos], ['Total egresos', b.egresos.total],
     [], ['INVENTARIO (a costo)'], ['Inventario inicial', b.inventario.inicial], ['Entradas', b.inventario.entradas], ['Salidas', b.inventario.salidas], ['Inventario final', b.inventario.final],
     [], ['CUENTAS POR COBRAR'], ['Saldo inicial', b.cxc.inicial], ['Nuevos créditos', b.cxc.nuevos], ['Pagos recibidos', b.cxc.pagos], ['Saldo final', b.cxc.final],
-    [], ['RESULTADO'], ['Ventas', b.resultado.ventas], ['Costo de mercancía', b.resultado.costo], ['Utilidad bruta', b.resultado.utilidadBruta], ['Gastos', b.resultado.gastos], ['Ganancia', b.resultado.ganancia],
+    [], ['RESULTADO'], ['Ventas', b.resultado.ventas], ['Costo de mercancía', b.resultado.costo], ['Utilidad bruta', b.resultado.utilidadBruta], ['Gastos', b.resultado.gastos], ['Pérdidas por bajas (corte de inventario)', b.resultado.bajas], ...Object.entries(b.perdidas.porTipo).map(([k, v]) => ['  ' + tipoCorteNombre(k), v]), ['Sobrantes de inventario', b.resultado.sobrantes], ['Ganancia', b.resultado.ganancia],
     [], ['FLUJO DE CAJA'], ['Recaudo de ventas', b.caja.recaudoVentas], ['Pagos de créditos', b.caja.pagos], ...Object.entries(b.caja.porMetodo).map(([k, v]) => ['  ' + k, v]), ['Compras y gastos', -b.caja.egresos], ['Neto', b.caja.neto],
   ];
 }
 
+// Bajas y sobrantes de los cortes de inventario del periodo (solo si los hubo).
+function perdidasHTML(p) {
+  if (!p.bajas && !p.sobrantes) return '';
+  return (p.bajas ? `<tr><td>(−) Pérdidas por bajas <a class="small" href="#/cantina/cortes">(cortes)</a></td><td class="num neg">${money(p.bajas)}</td></tr>` : '')
+    + Object.entries(p.porTipo).map(([k, v]) => `<tr><td class="small muted" style="padding-left:20px">${esc(tipoCorteNombre(k))}</td><td class="num small muted">${money(v)}</td></tr>`).join('')
+    + (p.sobrantes ? `<tr><td>(+) Sobrantes de inventario</td><td class="num">${money(p.sobrantes)}</td></tr>` : '');
+}
 function balanceHTML(b) {
   const tr = (l, v, cls = '') => `<tr class="${cls}"><td>${l}</td><td class="num">${money(v)}</td></tr>`;
   const sec = (t, rows) => `<div class="card"><h3 style="margin-bottom:8px">${t}</h3><table><tbody>${rows}</tbody></table></div>`;
@@ -483,7 +490,7 @@ function balanceHTML(b) {
     <div class="stack">
       ${sec('Ingresos', tr('Ventas tripulación', b.ingresos.tripulacion) + tr('Ventas externos', b.ingresos.externos) + tr('Total ingresos', b.ingresos.total, 'total'))}
       ${sec('Egresos', tr('Compras', b.egresos.compras) + tr('Gastos', b.egresos.gastos) + tr('Total egresos', b.egresos.total, 'total'))}
-      ${sec('Resultado', tr('Ventas', b.resultado.ventas) + tr('(−) Costo de mercancía vendida', b.resultado.costo) + tr('Utilidad bruta', b.resultado.utilidadBruta) + tr('(−) Gastos', b.resultado.gastos) + tr('Ganancia', b.resultado.ganancia, 'total'))}
+      ${sec('Resultado', tr('Ventas', b.resultado.ventas) + tr('(−) Costo de mercancía vendida', b.resultado.costo) + tr('Utilidad bruta', b.resultado.utilidadBruta) + tr('(−) Gastos', b.resultado.gastos) + perdidasHTML(b.perdidas) + tr('Ganancia', b.resultado.ganancia, 'total'))}
     </div>
     <div class="stack">
       ${sec('Inventario (valorizado a costo)', tr('Inventario inicial', b.inventario.inicial) + tr('(+) Entradas', b.inventario.entradas) + tr('(−) Salidas', b.inventario.salidas) + tr('Inventario final', b.inventario.final, 'total'))}
