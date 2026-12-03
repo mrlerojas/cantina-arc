@@ -13,6 +13,8 @@ import { licencias as vistaLicencias } from './views/licencias.js';
 import { importar as vistaImportar } from './views/importar.js';
 import { libro as vistaLibro } from './views/libro.js';
 import { cortes as vistaCortes } from './views/cortes.js';
+import { arranche as vistaArranche } from './views/arranche.js';
+import { importarCoal as vistaImportarCoal } from './views/importar_coal.js';
 
 // Los datos de demostración solo se cargan en desarrollo (ver config.js y publicar.sh).
 if (DEMO && isEmpty()) (await import('./seed.js')).seed();
@@ -31,6 +33,8 @@ const ROUTES = {
   'cantina/cortes': { t: 'Corte de inventario — CANTINA', v: (p, el) => vistaCortes(p, el, 'cantina'), p: 'cantina.ver', m: 'cantina' },
   'cantina/balance': { t: 'Balance CANTINA', v: cantina.balance, p: 'balances', m: 'cantina' },
   'coal/dia': { t: 'Registro diario — COAL', v: coal.dia, p: 'coal.ver', m: 'coal' },
+  'coal/arranche': { t: 'Arranche por persona — COAL', v: vistaArranche, p: 'coal.ver', m: 'coal' },
+  'coal/importar': { t: 'Importar Excel — COAL', v: vistaImportarCoal, p: 'coal.operar', m: 'coal' },
   'coal/recetas': { t: 'Recetas', v: coal.recetas, p: 'coal.ver', m: 'coal' },
   'coal/operacionales': { t: 'Víveres operacionales', v: coal.operacionales, p: 'coal.ver', m: 'coal' },
   'coal/compras': { t: 'Compras — COAL', v: (p, el) => common.compras(p, el, 'coal'), p: 'coal.ver', m: 'coal' },
@@ -59,9 +63,9 @@ const NAV = [
     ['cantina/inventario', '📦', 'Inventario / Kardex'], ['cantina/cortes', '📋', 'Corte de inventario'], ['cantina/balance', '📊', 'Balance'],
   ] },
   { g: 'COAL', m: 'coal', items: [
-    ['coal/dia', '🍽️', 'Registro diario'], ['coal/recetas', '📖', 'Recetas'], ['coal/productos', '🥫', 'Víveres'],
+    ['coal/dia', '🍽️', 'Registro diario'], ['coal/arranche', '👥', 'Arranche por persona'], ['coal/recetas', '📖', 'Recetas'], ['coal/productos', '🥫', 'Víveres'],
     ['coal/libro', '📒', 'Libro de ingreso'], ['coal/compras', '📥', 'Compras'], ['coal/operacionales', '⚓', 'Víveres operacionales'], ['coal/gastos', '💸', 'Gastos'],
-    ['coal/inventario', '📦', 'Inventario / Kardex'], ['coal/cortes', '📋', 'Corte de inventario'], ['coal/tarifas', '⚙️', 'Tarifas y reglas'],
+    ['coal/inventario', '📦', 'Inventario / Kardex'], ['coal/cortes', '📋', 'Corte de inventario'], ['coal/tarifas', '⚙️', 'Tarifas y reglas'], ['coal/importar', '📥', 'Importar Excel'],
     ['coal/parte', '📄', 'Parte diario'], ['coal/balance', '📊', 'Balance'],
   ] },
   { g: 'GENERAL', items: [['proveedores', '🚚', 'Proveedores']] },

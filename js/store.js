@@ -9,7 +9,7 @@ const SKEY = 'navlog_session_v1';
 export const TABLES = [
   'unidades', 'usuarios', 'productos', 'precios', 'movimientos', 'proveedores',
   'compras', 'clientes', 'ventas', 'pagos', 'gastos', 'coal_tarifas', 'coal_dias',
-  'recetas', 'menus', 'consumos', 'operacionales', 'auditoria', 'secuencias', 'firmantes', 'cortes', 'cantina_config'
+  'recetas', 'menus', 'consumos', 'operacionales', 'auditoria', 'secuencias', 'firmantes', 'cortes', 'cantina_config', 'coal_personal', 'coal_arranche'
 ];
 
 export const ROLES = {

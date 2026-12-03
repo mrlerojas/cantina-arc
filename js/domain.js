@@ -699,8 +699,21 @@ const maxMeal = o => Math.max(n0(o?.desayuno), n0(o?.almuerzo), n0(o?.cena));
 export const personasDia = d => !d || d.servicio === false ? 0
   : n0(d.completo) + n0(d.medio) + n0(d.guardia) + n0(d.adicional_completo) + maxMeal(d.militar) + maxMeal(d.civil);
 
-export function aportesDia(d, t = tarifas()) {
+// arr: aportes del arranche por persona de ese día (aportesArranche). Si existe, reemplaza los
+// conteos de tripulación; los adicionales por comida del registro diario se suman aparte.
+export function aportesDia(d, t = tarifas(), arr = null) {
   const z = { tripulacion: 0, militares: 0, civiles: 0, total: 0, personas: 0 };
+  if (arr) {
+    const meals = (o, tt) => ['desayuno', 'almuerzo', 'cena'].reduce((s, k) => s + n0(o?.[k]) * tt[k], 0);
+    const conServ = d && d.servicio !== false;
+    z.tripulacion = arr.tripulacion;
+    z.militares = arr.militares + (conServ ? meals(d.militar, t.militar) : 0);
+    z.civiles = arr.civiles + (conServ ? meals(d.civil, t.civil) : 0);
+    z.total = z.tripulacion + z.militares + z.civiles;
+    z.personas = arr.personas + (conServ ? maxMeal(d.militar) + maxMeal(d.civil) : 0);
+    z.arranche = arr;
+    return z;
+  }
   if (!d || d.servicio === false) return z;
   const navegando = d.situacion === 'navegando';
   const tarMedio = navegando && t.reglas.navegando_cobra_completo ? t.completo : t.medio;
@@ -712,6 +725,197 @@ export function aportesDia(d, t = tarifas()) {
   z.total = z.tripulacion + z.militares + z.civiles;
   z.personas = personasDia(d);
   return z;
+}
+
+// ---- Arranche por persona ----
+// Lista del personal que arrancha y, por cada día, la marca de cada persona:
+// C = completo (3 comidas), M = medio arranche (2 comidas), A = una comida.
+// Cada persona paga la tarifa de su categoría o la suya propia si se le fijó una.
+export const MARCAS = { C: 'Completo', M: 'Medio', A: 'Una comida' };
+export const TIPOS_PERSONAL = { tripulacion: 'Tripulación', externo: 'Militar externo', aspirante: 'Aspirante / alumno', civil: 'Civil' };
+export const MODALIDADES = ['COMPLETO', 'MEDIO', 'PERMISO', 'VACACIONES', 'COMISION', 'NO ARRANCHA'];
+export const ARRANCHE_DEFAULT = {
+  tripulacion: { C: 15000, M: 11000, A: 7000 },
+  externo: { C: 25000, M: 15000, A: 7000 },
+  aspirante: { C: 25000, M: 25000, A: 7000 },
+  civil: { C: 25000, M: 15000, A: 7000 },
+};
+export function tarifasArranche(t = tarifas()) {
+  const a = t.arranche || {};
+  return Object.fromEntries(Object.keys(ARRANCHE_DEFAULT).map(k => [k, { ...ARRANCHE_DEFAULT[k], ...(a[k] || {}) }]));
+}
+export const nombrePersona = p => [p?.grado, p?.nombre].filter(Boolean).join(' ');
+export function personalCoal({ todos = false } = {}) {
+  return q('coal_personal', p => todos ? p.estado !== 'eliminado' : p.estado === 'activo')
+    .sort((a, b) => (Object.keys(TIPOS_PERSONAL).indexOf(a.tipo) - Object.keys(TIPOS_PERSONAL).indexOf(b.tipo)) || ((a.orden ?? 9999) - (b.orden ?? 9999)) || a.nombre.localeCompare(b.nombre));
+}
+export function tarifaPersona(p, marca, ta = tarifasArranche()) {
+  const propia = p?.tarifas?.[marca];
+  return propia != null && propia !== '' ? +propia : (ta[p?.tipo] || ta.tripulacion)[marca] || 0;
+}
+// Marca por defecto según la modalidad (para llenar un día rápido).
+export const marcaModalidad = m => ({ COMPLETO: 'C', MEDIO: 'M' })[String(m || '').toUpperCase()] || '';
+
+export function guardarPersona(data) {
+  exigir('coal.operar', 'coal');
+  const nombre = unEspacio(data.nombre).toUpperCase();
+  if (!nombre) throw new Error('Indique el nombre.');
+  if (!TIPOS_PERSONAL[data.tipo]) throw new Error('Indique el tipo de personal.');
+  const dup = q('coal_personal', p => p.estado !== 'eliminado' && p.id !== data.id && claveNombre(nombrePersona(p)) === claveNombre([data.grado, nombre].filter(Boolean).join(' ')))[0];
+  if (dup) throw new Error(`${nombrePersona(dup)} ya está en la lista.`);
+  const tar = {};
+  for (const k of Object.keys(MARCAS)) {
+    const v = data.tarifas?.[k];
+    if (v != null && v !== '') { if (!(+v >= 0)) throw new Error('Las tarifas no pueden ser negativas.'); tar[k] = r0(v); }
+  }
+  const row = { grado: unEspacio(data.grado).toUpperCase(), nombre, tipo: data.tipo, modalidad: (data.modalidad || 'COMPLETO').toUpperCase(), tarifas: tar, estado: data.estado || 'activo', orden: data.orden ?? null };
+  const r = data.id ? update('coal_personal', data.id, row) : insert('coal_personal', row);
+  audit(data.id ? 'Modificación personal arranche' : 'Personal agregado al arranche', 'coal_personal', r.id, `${nombrePersona(r)} — ${TIPOS_PERSONAL[r.tipo]} (${r.modalidad})`);
+  return r;
+}
+
+export const arrancheDia = fecha => q('coal_arranche', a => a.fecha === fecha && a.estado === 'activo')[0] || null;
+
+// cambios: { personal_id: 'C' | 'M' | 'A' | '' }
+export function marcarArranche(fecha, cambios) {
+  exigir('coal.operar', 'coal');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha || '')) throw new Error('Fecha inválida.');
+  const cur = arrancheDia(fecha);
+  const marcas = { ...(cur?.marcas || {}) };
+  for (const [pid, m] of Object.entries(cambios)) {
+    if (m && !MARCAS[m]) throw new Error(`Marca inválida: ${m}`);
+    if (!get('coal_personal', pid)) throw new Error('Persona no encontrada.');
+    if (m) marcas[pid] = m; else delete marcas[pid];
+  }
+  // Id fijo por fecha: dos dispositivos marcando el mismo día escriben sobre el mismo registro.
+  const row = cur ? update('coal_arranche', cur.id, { marcas }) : insert('coal_arranche', { id: `${currentUnit().id}:arr:${fecha}`, fecha, marcas });
+  return row;
+}
+
+// Aportes del día según el arranche; null si ese día no tiene marcas.
+export function aportesArranche(fecha, t = tarifas()) {
+  const a = arrancheDia(fecha);
+  const ids = Object.keys(a?.marcas || {});
+  if (!ids.length) return null;
+  const ta = tarifasArranche(t);
+  const z = { tripulacion: 0, militares: 0, civiles: 0, total: 0, personas: 0, conteo: { C: 0, M: 0, A: 0 }, detalle: [] };
+  for (const pid of ids) {
+    const p = get('coal_personal', pid); const m = a.marcas[pid];
+    if (!p || !MARCAS[m]) continue;
+    const v = tarifaPersona(p, m, ta);
+    if (p.tipo === 'tripulacion') z.tripulacion += v; else if (p.tipo === 'civil') z.civiles += v; else z.militares += v;
+    z.conteo[m]++; z.personas++;
+    z.detalle.push({ persona: p, marca: m, valor: v });
+  }
+  z.total = z.tripulacion + z.militares + z.civiles;
+  return z;
+}
+
+// Cobro por persona en un rango: [{ persona, C, M, A, valor }]
+export function cobroArranche(d1, d2) {
+  const ta = tarifasArranche();
+  const por = {};
+  q('coal_arranche', a => a.estado === 'activo' && a.fecha >= d1 && a.fecha <= d2).forEach(a => {
+    for (const [pid, m] of Object.entries(a.marcas || {})) {
+      const p = get('coal_personal', pid); if (!p || !MARCAS[m]) continue;
+      const r = por[pid] ||= { persona: p, C: 0, M: 0, A: 0, valor: 0 };
+      r[m]++; r.valor += tarifaPersona(p, m, ta);
+    }
+  });
+  return Object.values(por);
+}
+
+// ---- Importación desde los libros de Excel del COAL ----
+// personas: [{ grado, nombre, tipo, modalidad, tarifas, marcas:{fecha:'C'}, persona_id? }]
+//   persona_id = persona ya existente a la que se le cargan las marcas.
+// marcasDesde / marcasHasta: solo se toman las marcas de esos días; en esos días la marca de cada
+//   persona importada queda igual a la del Excel (vacía si en el Excel está vacía).
+// inventario: { fecha, lotes:[{ nombre, unidad, proveedor, cantidad, costo, origen, producto_id? }] }
+export function importarCoal({ personas = [], marcasDesde = null, marcasHasta = null, inventario = null }) {
+  exigir('coal.operar', 'coal');
+  const res = { personasNuevas: 0, personasExistentes: 0, dias: 0, marcas: 0, productosNuevos: 0, lotes: 0, valor: 0 };
+
+  // ---- 1. Validar todo antes de escribir ----
+  const ta = tarifasArranche();
+  const yaNombres = new Set(q('coal_personal', p => p.estado !== 'eliminado').map(p => claveNombre(nombrePersona(p))));
+  const planP = personas.map(p => {
+    if (p.persona_id) {
+      const dest = get('coal_personal', p.persona_id);
+      if (!dest || dest.estado === 'eliminado') throw new Error(`No se encontró la persona existente para ${p.nombre}.`);
+      return { ...p, dest };
+    }
+    if (!unEspacio(p.nombre)) throw new Error('Hay una persona sin nombre en el archivo.');
+    if (!TIPOS_PERSONAL[p.tipo]) throw new Error(`Categoría inválida para ${p.nombre}.`);
+    const k = claveNombre(nombrePersona(p));
+    if (yaNombres.has(k)) throw new Error(`${nombrePersona(p)} ya está en la lista: elija cargarle las marcas a esa persona.`);
+    yaNombres.add(k);
+    return { ...p, dest: null };
+  });
+  let planI = [];
+  if (inventario?.lotes?.length) {
+    const fecha = inventario.fecha;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha || '')) throw new Error('Indique la fecha del inventario inicial.');
+    if (q('movimientos', m => m.ref_tipo === 'excel_coal' && m.estado === 'activo').length) {
+      throw new Error('Ya se importó un inventario de víveres desde Excel. Para corregir existencias use el Corte de inventario.');
+    }
+    const nuevos = {};
+    planI = inventario.lotes.map(l => {
+      const cantidad = r3(l.cantidad), costo = Math.max(0, +l.costo || 0);
+      if (!(cantidad > 0)) throw new Error(`${l.nombre}: la cantidad debe ser mayor que cero.`);
+      const origen = l.origen === 'operacional' ? 'operacional' : 'convencional';
+      let dest = l.producto_id ? get('productos', l.producto_id) : null;
+      if (l.producto_id && (!dest || dest.modulo !== 'coal')) throw new Error(`No se encontró el víver existente para ${l.nombre}.`);
+      const k = claveNombre(l.nombre);
+      if (!dest) {
+        const ya = q('productos', p => p.modulo === 'coal' && p.estado !== 'eliminado' && claveNombre(p.nombre) === k)[0];
+        if (ya) throw new Error(`Ya existe un víver llamado "${ya.nombre}": elija sumarle las existencias.`);
+        nuevos[k] ||= { nombre: unEspacio(l.nombre), unidad: unEspacio(l.unidad).toUpperCase() || 'UND' };
+      }
+      return { ...l, cantidad, costo, origen, dest, k };
+    });
+    planI.fecha = fecha;
+    planI.nuevos = nuevos;
+  }
+
+  // ---- 2. Guardar ----
+  const idDe = {};
+  planP.forEach((p, i) => {
+    if (p.dest) { idDe[i] = p.dest.id; res.personasExistentes++; return; }
+    const tar = {};
+    for (const k of Object.keys(MARCAS)) if (p.tarifas?.[k] != null && +p.tarifas[k] !== ta[p.tipo][k]) tar[k] = r0(p.tarifas[k]);
+    const r = guardarPersona({ grado: p.grado, nombre: p.nombre, tipo: p.tipo, modalidad: p.modalidad, tarifas: tar, orden: p.orden ?? i });
+    idDe[i] = r.id; res.personasNuevas++;
+  });
+  if (marcasDesde && marcasHasta) {
+    for (let f = marcasDesde; f <= marcasHasta; f = addDays(f, 1)) {
+      const cambios = {};
+      planP.forEach((p, i) => { cambios[idDe[i]] = p.marcas?.[f] || ''; });
+      const antes = arrancheDia(f);
+      const hay = Object.values(cambios).some(Boolean);
+      if (!hay && !antes) continue;
+      marcarArranche(f, cambios);
+      res.dias++; res.marcas += Object.values(cambios).filter(Boolean).length;
+    }
+  }
+  if (planI.length) {
+    const ids = {};
+    for (const [k, n] of Object.entries(planI.nuevos)) {
+      validarProducto('coal', n.nombre);
+      ids[k] = insert('productos', { modulo: 'coal', nombre: n.nombre, categoria: '', unidad_medida: n.unidad, stock_min: 0 }, { silent: true }).id;
+      res.productosNuevos++;
+    }
+    planI.forEach(l => {
+      addMov({
+        producto_id: l.dest?.id || ids[l.k], modulo: 'coal', origen: l.origen, fecha: planI.fecha, tipo: 'inicial', entrada: l.cantidad, costo_unit: l.costo,
+        ref_tipo: 'excel_coal', detalle: `Inventario inicial (Excel)${l.proveedor ? ' — ' + l.proveedor : ''}`,
+      });
+      res.lotes++; res.valor += l.cantidad * l.costo;
+    });
+  }
+  save();
+  audit('Importación COAL desde Excel', 'coal_personal', '',
+    `${res.personasNuevas} personas nuevas, ${res.dias} días de arranche (${res.marcas} marcas), ${res.productosNuevos} víveres nuevos, ${res.lotes} lotes por $${r0(res.valor)}`);
+  return res;
 }
 
 // ---- Recetas (versionadas) ----
@@ -830,7 +1034,7 @@ export function anularOperacional(id, motivo) {
 // ---- Resúmenes COAL ----
 export function resumenCoalDia(fecha, t = tarifas()) {
   const dia = diaCoal(fecha);
-  const ap = aportesDia(dia, t);
+  const ap = aportesDia(dia, t, aportesArranche(fecha, t));
   const cons = q('consumos', c => c.fecha === fecha && c.estado === 'activo');
   const conv = cons.filter(c => c.origen === 'convencional').reduce((s, c) => s + c.valor, 0);
   const oper = cons.filter(c => c.origen === 'operacional').reduce((s, c) => s + c.valor, 0);
