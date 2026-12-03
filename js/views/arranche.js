@@ -35,7 +35,8 @@ export function arranche(params, el) {
     const cobro = cobroArranche(st.d1, st.d2);
     // Activos, más los retirados que arrancharon en el periodo (para no perder sus días).
     const conMarca = new Set(cobro.map(c => c.persona.id));
-    const pers = personalCoal({ todos: true }).filter(p => p.estado === 'activo' || conMarca.has(p.id));
+    // Activos, más retirados y eliminados que arrancharon en el periodo (sus días anteriores se conservan).
+    const pers = personalCoal({ eliminados: true }).filter(p => p.estado === 'activo' || conMarca.has(p.id));
     const total = cobro.reduce((s, c) => s + c.valor, 0);
     const porCuenta = { tripulacion: 0, militares: 0, civiles: 0 }; cobro.forEach(c => { porCuenta[cuentaComo(c.persona.tipo)] += c.valor; });
 
@@ -70,7 +71,7 @@ export function arranche(params, el) {
     el.querySelector('#agregar')?.addEventListener('click', () => personaForm(null, render));
     el.querySelector('#llenarvarios')?.addEventListener('click', () => llenarModal(null, render));
     el.querySelectorAll('[data-llenar]').forEach(b => b.onclick = () => llenarModal(b.dataset.llenar, render));
-    el.querySelectorAll('[data-persona]').forEach(a => a.onclick = e => { e.preventDefault(); personaForm(personalCoal({ todos: true }).find(p => p.id === a.dataset.persona), render); });
+    el.querySelectorAll('[data-persona]').forEach(a => a.onclick = e => { e.preventDefault(); personaForm(personalCoal({ eliminados: true }).find(p => p.id === a.dataset.persona), render); });
 
     // Celdas del mes: cada toque pasa a la siguiente marca (vacío → C → M → A → vacío).
     el.querySelectorAll('[data-cel]').forEach(b => b.onclick = () => {
@@ -123,7 +124,7 @@ export function arranche(params, el) {
     const cab = dias.map(f => { const d = new Date(f + 'T12:00'); const w = d.getDay(); return `<th class="arr-d ${w === 0 || w === 6 ? 'fds' : ''}" data-irdia="${f}" title="Ver el día ${fdate(f)}">${DIAS[w]}<br>${d.getDate()}</th>`; }).join('');
     const filas = tipos.map(tp => `<tr class="arr-grupo"><td colspan="${dias.length + 5}">${nombreTipo(tp)}</td></tr>` + pers.filter(p => p.tipo === tp).map(p => {
       const c = porP[p.id];
-      return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}${opera && p.estado === 'activo' ? ` <button class="ghost sm arr-todo" data-llenar="${p.id}" title="Marcar todo el periodo">📅 todo el mes</button>` : ''}</div></td>
+      return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${p.estado === 'activo' ? esc(p.modalidad || '') : p.estado === 'eliminado' ? 'ELIMINADO' : 'RETIRADO'}${opera && p.estado === 'activo' ? ` <button class="ghost sm arr-todo" data-llenar="${p.id}" title="Marcar todo el periodo">📅 todo el mes</button>` : ''}</div></td>
         ${dias.map(f => { const m = marcas[f][p.id] || ''; return `<td class="arr-c"><button data-cel="${p.id}|${f}" data-m="${m}" class="mk mk-${m || 'x'}">${m || '·'}</button></td>`; }).join('')}
         <td class="num">${c?.C || ''}</td><td class="num">${c?.M || ''}</td><td class="num">${c?.A || ''}</td><td class="num"><b>${c ? money(c.valor) : ''}</b></td></tr>`;
     }).join('')).join('');
@@ -194,13 +195,13 @@ function personaForm(p, done) {
       <label class="field"><span>Categoría</span><select name="tipo" ${dis}>${Object.entries(tiposPersonal()).map(([k, l]) => `<option value="${k}" ${p?.tipo === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field"><span>Modalidad</span><select name="modalidad" ${dis}>${[...new Set([...MODALIDADES, p?.modalidad].filter(Boolean))].map(m => `<option ${p?.modalidad === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
       ${Object.entries(MARCAS).map(([k, l]) => `<label class="field"><span>Tarifa propia ${l.toLowerCase()} (${k})</span><input type="number" min="0" name="t_${k}" value="${p?.tarifas?.[k] ?? ''}" placeholder="La de su categoría" ${dis}></label>`).join('')}
-      <label class="field"><span>Estado</span><select name="estado" ${dis}><option value="activo">Activo</option><option value="retirado" ${p?.estado === 'retirado' ? 'selected' : ''}>Retirado (ya no arrancha)</option></select></label>
+      <label class="field"><span>Estado</span><select name="estado" ${dis}><option value="activo">Activo</option><option value="retirado" ${p?.estado === 'retirado' ? 'selected' : ''}>Retirado (ya no arrancha)</option>${p?.estado === 'eliminado' ? '<option value="eliminado" selected>Eliminado (se conservan sus días anteriores)</option>' : ''}</select></label>
     </div></form>`,
-    foot: opera ? `${p ? '<button class="danger" id="eliminar" style="margin-right:auto">🗑 Eliminar</button>' : ''}<button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>` : '<button data-close>Cerrar</button>',
+    foot: opera ? `${p && p.estado !== 'eliminado' ? '<button class="danger" id="eliminar" style="margin-right:auto">🗑 Eliminar</button>' : ''}<button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>` : '<button data-close>Cerrar</button>',
     onMount: m => {
       m.querySelector('#eliminar')?.addEventListener('click', () => {
-        const n = diasConMarca(p.id);
-        if (!confirm(`¿Eliminar a ${nombrePersona(p)} de la lista de arranche?` + (n ? `\n\nTiene marcas en ${n} día(s): se quitarán y ya no se le cobrarán. Si solo dejó de arranchar, mejor márquelo como "Retirado" (conserva sus días).` : ''))) return;
+        const n = diasConMarca(p.id), fut = diasConMarca(p.id, { futuros: true });
+        if (!confirm(`¿Eliminar a ${nombrePersona(p)} de la lista de arranche?\n\nSus días anteriores (${n - fut}) se conservan en el cobro, los partes y el balance.` + (fut ? `\nSe quitarán sus marcas de ${fut} día(s) posteriores a hoy.` : ''))) return;
         if (attempt(() => (eliminarPersona(p.id), true))) { m.querySelector('[data-close]').click(); toast('Persona eliminada'); done(); }
       });
       m.querySelector('#ok')?.addEventListener('click', () => {
