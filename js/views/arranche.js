@@ -3,7 +3,7 @@
 import { q, can, currentUnit, todayStr, addDays } from '../store.js';
 import {
   personalCoal, guardarPersona, arrancheDia, marcarArranche, aportesArranche, cobroArranche, tarifasArranche, tarifaPersona,
-  nombrePersona, marcaModalidad, MARCAS, TIPOS_PERSONAL, MODALIDADES,
+  nombrePersona, marcaModalidad, eliminarPersona, diasConMarca, llenarArranche, esFinDeSemana, MARCAS, TIPOS_PERSONAL, MODALIDADES,
 } from '../domain.js';
 import { esc, money, fdate, toast, attempt, modal, exportCSV, printDoc, emptyRow, kpi } from '../ui.js';
 
@@ -42,6 +42,7 @@ export function arranche(params, el) {
         <label class="field"><span>Periodo desde</span><input type="date" id="d1" value="${st.d1}"></label>
         <label class="field"><span>hasta</span><input type="date" id="d2" value="${st.d2}"></label>
         <span class="spacer"></span>
+        ${opera ? '<button id="agregar" class="primary">➕ Agregar persona</button><button id="llenarvarios">📅 Llenar varios días</button>' : ''}
         <button id="personal">👥 Personal (${pers.filter(p => p.estado === 'activo').length})</button>
         <button id="cobro">💵 Cobro por persona</button>
         ${can('admin') || opera ? '<a class="btn" href="#/coal/importar">📥 Importar Excel</a>' : ''}
@@ -63,6 +64,9 @@ export function arranche(params, el) {
     el.querySelector('#personal').onclick = () => listaPersonal(render);
     el.querySelector('#cobro').onclick = () => cobroModal(cobro, total);
     el.querySelector('#agregar0')?.addEventListener('click', () => personaForm(null, render));
+    el.querySelector('#agregar')?.addEventListener('click', () => personaForm(null, render));
+    el.querySelector('#llenarvarios')?.addEventListener('click', () => llenarModal(null, render));
+    el.querySelectorAll('[data-llenar]').forEach(b => b.onclick = () => llenarModal(b.dataset.llenar, render));
     el.querySelectorAll('[data-persona]').forEach(a => a.onclick = e => { e.preventDefault(); personaForm(personalCoal({ todos: true }).find(p => p.id === a.dataset.persona), render); });
 
     // Celdas del mes: cada toque pasa a la siguiente marca (vacío → C → M → A → vacío).
@@ -116,7 +120,7 @@ export function arranche(params, el) {
     const cab = dias.map(f => { const d = new Date(f + 'T12:00'); const w = d.getDay(); return `<th class="arr-d ${w === 0 || w === 6 ? 'fds' : ''}" data-irdia="${f}" title="Ver el día ${fdate(f)}">${DIAS[w]}<br>${d.getDate()}</th>`; }).join('');
     const filas = tipos.map(tp => `<tr class="arr-grupo"><td colspan="${dias.length + 5}">${TIPOS_PERSONAL[tp]}</td></tr>` + pers.filter(p => p.tipo === tp).map(p => {
       const c = porP[p.id];
-      return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}</div></td>
+      return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}${opera && p.estado === 'activo' ? ` <button class="ghost sm arr-todo" data-llenar="${p.id}" title="Marcar todo el periodo">📅 todo el mes</button>` : ''}</div></td>
         ${dias.map(f => { const m = marcas[f][p.id] || ''; return `<td class="arr-c"><button data-cel="${p.id}|${f}" data-m="${m}" class="mk mk-${m || 'x'}">${m || '·'}</button></td>`; }).join('')}
         <td class="num">${c?.C || ''}</td><td class="num">${c?.M || ''}</td><td class="num">${c?.A || ''}</td><td class="num"><b>${c ? money(c.valor) : ''}</b></td></tr>`;
     }).join('')).join('');
@@ -189,15 +193,64 @@ function personaForm(p, done) {
       ${Object.entries(MARCAS).map(([k, l]) => `<label class="field"><span>Tarifa propia ${l.toLowerCase()} (${k})</span><input type="number" min="0" name="t_${k}" value="${p?.tarifas?.[k] ?? ''}" placeholder="La de su categoría" ${dis}></label>`).join('')}
       <label class="field"><span>Estado</span><select name="estado" ${dis}><option value="activo">Activo</option><option value="retirado" ${p?.estado === 'retirado' ? 'selected' : ''}>Retirado (ya no arrancha)</option></select></label>
     </div></form>`,
-    foot: opera ? '<button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>' : '<button data-close>Cerrar</button>',
-    onMount: m => m.querySelector('#ok')?.addEventListener('click', () => {
+    foot: opera ? `${p ? '<button class="danger" id="eliminar" style="margin-right:auto">🗑 Eliminar</button>' : ''}<button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>` : '<button data-close>Cerrar</button>',
+    onMount: m => {
+      m.querySelector('#eliminar')?.addEventListener('click', () => {
+        const n = diasConMarca(p.id);
+        if (!confirm(`¿Eliminar a ${nombrePersona(p)} de la lista de arranche?` + (n ? `\n\nTiene marcas en ${n} día(s): se quitarán y ya no se le cobrarán. Si solo dejó de arranchar, mejor márquelo como "Retirado" (conserva sus días).` : ''))) return;
+        if (attempt(() => (eliminarPersona(p.id), true))) { m.querySelector('[data-close]').click(); toast('Persona eliminada'); done(); }
+      });
+      m.querySelector('#ok')?.addEventListener('click', () => {
       const f = m.querySelector('#pf');
       const r = attempt(() => guardarPersona({
         id: p?.id, grado: f.grado.value, nombre: f.nombre.value, tipo: f.tipo.value, modalidad: f.modalidad.value, estado: f.estado.value, orden: p?.orden,
         tarifas: Object.fromEntries(Object.keys(MARCAS).map(k => [k, f['t_' + k].value])),
       }));
       if (r) { m.querySelector('[data-close]').click(); toast('Persona guardada'); done(); }
-    }),
+      });
+    },
+  });
+}
+
+// ---------------- Llenar varios días ----------------
+// Copia un tipo de arranche a todo el periodo (o a las fechas elegidas), para todos o para una persona.
+function llenarModal(personaId, done) {
+  const pers = personalCoal();
+  const p = personaId ? pers.find(x => x.id === personaId) : null;
+  const marcaP = p ? marcaModalidad(p.modalidad) : '';
+  modal({
+    title: p ? `Marcar varios días — ${esc(nombrePersona(p))}` : 'Llenar varios días',
+    body: `<form id="lf" class="stack"><div class="form-grid">
+      <label class="field"><span>Personal</span><select name="quien">
+        <option value="">Todo el personal activo (${pers.length})</option>
+        ${pers.map(x => `<option value="${x.id}" ${x.id === personaId ? 'selected' : ''}>${esc(nombrePersona(x))} — ${esc(x.modalidad)}</option>`).join('')}</select></label>
+      <label class="field"><span>Marca</span><select name="marca">
+        <option value="modalidad" ${p && !marcaP ? '' : 'selected'}>Según su modalidad (COMPLETO → C, MEDIO → M)</option>
+        ${Object.entries(MARCAS).map(([k, l]) => `<option value="${k}" ${p && !marcaP && k === 'C' ? 'selected' : ''}>${k} — ${l}</option>`).join('')}
+        <option value="">Quitar las marcas</option></select></label>
+      <label class="field"><span>Desde</span><input type="date" name="desde" value="${st.d1}"></label>
+      <label class="field"><span>Hasta</span><input type="date" name="hasta" value="${st.d2}"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="fds"> Incluir sábados y domingos</label>
+    <label class="check"><input type="checkbox" name="sobre"> Reemplazar las marcas que ya existan (si no, solo se llenan las casillas vacías)</label>
+    <p class="small muted" id="resumen" style="margin:0"></p></form>`,
+    foot: '<button data-close>Cancelar</button><button class="primary" id="ok">Aplicar</button>',
+    onMount: m => {
+      const f = m.querySelector('#lf');
+      const leer = () => ({ desde: f.desde.value, hasta: f.hasta.value, personas: f.quien.value ? [f.quien.value] : null, marca: f.marca.value, finesDeSemana: f.fds.checked, sobrescribir: f.sobre.checked });
+      const resumen = () => {
+        const x = leer(); let n = 0;
+        for (let d = x.desde; d && x.hasta && d <= x.hasta && n < 93; d = addDays(d, 1)) if (x.finesDeSemana || !esFinDeSemana(d)) n++;
+        m.querySelector('#resumen').textContent = `${n} día(s) · ${x.personas ? '1 persona' : `${pers.length} personas`}${x.marca === 'modalidad' ? ' · quienes estén en PERMISO, VACACIONES, COMISIÓN o NO ARRANCHA no se marcan' : ''}.`;
+      };
+      f.oninput = resumen; resumen();
+      m.querySelector('#ok').onclick = () => {
+        const x = leer();
+        if (x.marca === '' && !confirm('¿Quitar las marcas de esos días?')) return;
+        const r = attempt(() => llenarArranche({ ...x, sobrescribir: x.marca === '' ? true : x.sobrescribir }));
+        if (r) { m.querySelector('[data-close]').click(); toast(r.marcas ? `${r.marcas} casillas marcadas en ${r.dias} día(s).` : 'No había casillas por cambiar.'); done(); }
+      };
+    },
   });
 }
 

@@ -23,7 +23,9 @@ export function importarCoal(_p, el) {
       const tipo = st.tipoP[i] || p.tipo;
       const k = claveNombre(nombrePersona(p));
       const hit = existP.find(x => claveNombre(nombrePersona(x)) === k) || existP.find(x => claveNombre(x.nombre) === claveNombre(p.nombre));
-      const accion = st.elecP[i] ?? (hit ? 'p:' + hit.id : 'nueva');
+      // En la sección de tripulación, una fila sin grado (p. ej. GORRA ROJA, PAYLOT) no es una persona: no se importa salvo que se elija.
+      const sinGrado = p.tipo === 'tripulacion' && !p.grado;
+      const accion = st.elecP[i] ?? (hit ? 'p:' + hit.id : sinGrado ? 'omitir' : 'nueva');
       const dias = Object.keys(p.marcas).filter(f => f >= st.desde && f <= st.hasta).length;
       return { ...p, i, tipo, hit, accion, dias };
     });
@@ -97,7 +99,7 @@ export function importarCoal(_p, el) {
           : 'El inventario entra como <b>inventario inicial</b> a esa fecha, lote por lote con su costo (el costo del víver queda en promedio ponderado). Use el cierre del periodo anterior.') : ''}</p></div>` : ''}
       ${st.pla ? `<div class="card"><div class="card-head"><h3>Personal (${pers.length})</h3><span class="small muted">${esc(st.pla.periodo || st.pla.hoja)}</span></div>
         <div class="table-wrap"><table><thead><tr><th>En la planilla</th><th>Categoría</th><th>Modalidad</th><th class="num">Tarifas C / M / A</th><th class="num">Días</th><th>Qué hacer</th></tr></thead>
-        <tbody>${pers.map(p => `<tr class="${p.accion === 'omitir' ? 'anulado' : ''}"><td>${esc(nombrePersona(p))} <span class="small muted">fila ${p.fila}</span></td>
+        <tbody>${pers.map(p => `<tr class="${p.accion === 'omitir' ? 'anulado' : ''}"><td>${esc(nombrePersona(p))} <span class="small muted">fila ${p.fila}${p.tipo === 'tripulacion' && !p.grado ? ' · sin grado' : ''}</span></td>
           <td>${p.accion === 'nueva' ? `<select data-tipo="${p.i}">${Object.entries(TIPOS_PERSONAL).map(([k, l]) => `<option value="${k}" ${p.tipo === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : TIPOS_PERSONAL[p.hit && p.accion !== 'omitir' ? (existP.find(x => 'p:' + x.id === p.accion)?.tipo || p.tipo) : p.tipo]}</td>
           <td>${esc(p.modalidad)}</td>
           <td class="num small">${Object.keys(MARCAS).map(k => { const v = p.tarifas[k]; const d = ta[p.tipo][k]; return v == null ? `<span class="muted">${money(d)}</span>` : v !== d ? `<b>${money(v)}</b>` : money(v); }).join(' / ')}</td>
