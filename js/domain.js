@@ -555,6 +555,61 @@ export function waLink(telefono, texto) {
 
 export const fmtQty = n => (Number.isInteger(+n) ? String(n) : (+n).toLocaleString('es-CO', { maximumFractionDigits: 3 }));
 
+// ======================= PAGO DEL CANTINERO =======================
+// Comisión sobre las ventas del periodo valoradas a precio de tripulación (aunque se hayan
+// vendido a externos o con precio ajustado), sin contar las ventas al buque, menos los faltantes
+// (bajas "Faltante" de los cortes de inventario). Vencidos, dañados y "Otro" los asume el buque.
+export const CANTINA_CONFIG_DEFAULT = { porcentaje: 8, faltantes_a: 'costo' };
+
+export function configCantina() {
+  const c = q('cantina_config')[0];
+  return { ...CANTINA_CONFIG_DEFAULT, ...(c || {}) };
+}
+
+export function guardarConfigCantina({ porcentaje, faltantes_a }) {
+  exigir('admin', 'cantina');
+  const p = Number(porcentaje);
+  if (!Number.isFinite(p) || p < 0 || p > 100) throw new Error('El porcentaje de comisión debe estar entre 0 y 100.');
+  if (!['costo', 'precio'].includes(faltantes_a)) throw new Error('Indique cómo se cobran los faltantes.');
+  const cur = q('cantina_config')[0];
+  const data = { porcentaje: Math.round(p * 100) / 100, faltantes_a };
+  const antes = configCantina();
+  if (cur) update('cantina_config', cur.id, data); else insert('cantina_config', { ...data, id: `${currentUnit().id}:cantina` });
+  audit('Comisión del cantinero', 'cantina_config', cur?.id || `${currentUnit().id}:cantina`,
+    `${antes.porcentaje}% → ${data.porcentaje}%; faltantes a ${data.faltantes_a === 'costo' ? 'costo' : 'precio de venta'}`);
+}
+
+// ¿Es el cliente del buque (consumo de la unidad, sin comisión)? Si nadie lo ha marcado,
+// se reconoce el cliente llamado "buque" (así quedó al traerlo de Treinta).
+export const esClienteBuque = c => !!c && (c.sin_comision ?? claveNombre(nombreCliente(c)) === 'buque');
+
+export function liquidacionCantinero(d1, d2) {
+  const cfg = configCantina();
+  const ventas = q('ventas', v => v.estado === 'activo' && v.fecha >= d1 && v.fecha <= d2);
+  // Valor de la venta a precio de tripulación de la lista vigente ese día (si el producto no
+  // tiene precio de tripulación, se toma el cobrado).
+  const aTripulacion = v => r0(v.items.reduce((s, i) => s + i.cantidad * (precioVigente(i.producto_id, v.fecha)?.tripulacion || i.precio), 0));
+  const total = ventas.reduce((s, v) => s + v.total, 0);
+  const totalTrip = ventas.reduce((s, v) => s + aTripulacion(v), 0);
+  const buque = ventas.filter(v => v.cliente_id && esClienteBuque(get('clientes', v.cliente_id)));
+  const ventasBuque = buque.reduce((s, v) => s + aTripulacion(v), 0);
+  const base = totalTrip - ventasBuque;
+  const comision = r0(base * cfg.porcentaje / 100);
+  const faltantesDetalle = [];
+  movsRango('cantina', d1, d2).filter(m => m.tipo === 'corte' && m.salida > 0).forEach(m => {
+    const c = get('cortes', m.ref_id);
+    const it = c?.items.find(i => i.producto_id === m.producto_id && i.origen === m.origen);
+    if (it?.tipo !== 'faltante') return;
+    const unit = cfg.faltantes_a === 'precio' ? (precioVigente(m.producto_id, m.fecha)?.tripulacion || m.costo_unit || 0) : (m.costo_unit || 0);
+    faltantesDetalle.push({ fecha: m.fecha, corte: c.numero, nombre: it.nombre, cantidad: m.salida, unitario: unit, valor: r0(m.salida * unit) });
+  });
+  const faltantes = faltantesDetalle.reduce((s, f) => s + f.valor, 0);
+  return {
+    porcentaje: cfg.porcentaje, faltantes_a: cfg.faltantes_a,
+    ventas: total, ventasTrip: totalTrip, ventasBuque, numVentasBuque: buque.length, base, comision, faltantes, faltantesDetalle, pago: comision - faltantes,
+  };
+}
+
 // ======================= BALANCE CANTINA =======================
 export function balanceCantina(d1, d2) {
   const ventas = q('ventas', v => v.estado === 'activo' && v.fecha >= d1 && v.fecha <= d2);
@@ -587,14 +642,15 @@ export function balanceCantina(d1, d2) {
   const ventasTot = vt + ve;
   const utilidadBruta = ventasTot - costoVentas;
   const perdidas = perdidasCorte('cantina', d1, d2);
+  const cantinero = liquidacionCantinero(d1, d2);
   return {
     d1, d2, numVentas: ventas.length,
     ingresos: { tripulacion: vt, externos: ve, total: ventasTot },
     egresos: { compras: totalCompras, gastos: totalGastos, total: totalCompras + totalGastos },
     inventario: { inicial: invIni, entradas, salidas, final: invFin },
     cxc: { inicial: cxcIni, nuevos: nuevosCreditos, pagos, final: cxcFin },
-    perdidas,
-    resultado: { ventas: ventasTot, costo: costoVentas, utilidadBruta, gastos: totalGastos, bajas: perdidas.bajas, sobrantes: perdidas.sobrantes, ganancia: utilidadBruta - totalGastos - perdidas.neto },
+    perdidas, cantinero,
+    resultado: { ventas: ventasTot, costo: costoVentas, utilidadBruta, gastos: totalGastos, bajas: perdidas.bajas, sobrantes: perdidas.sobrantes, pagoCantinero: cantinero.pago, ganancia: utilidadBruta - totalGastos - perdidas.neto - cantinero.pago },
     caja: { recaudoVentas, pagos, total: recaudoVentas + pagos, porMetodo, egresos: totalCompras + totalGastos, neto: recaudoVentas + pagos - totalCompras - totalGastos },
     gastosDetalle: gastos, compras,
   };
