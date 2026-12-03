@@ -346,3 +346,21 @@ tr.clickable:hover td { background: #f8f9fb; }
   .corte-tabla tr[data-k]:not(.con-dif) td:nth-child(5), .corte-tabla tr[data-k]:not(.con-dif) td:nth-child(6) { display: none; }
   .corte-tabla .solo-movil { display: inline; }
 }
+
+/* ---- Arranche por persona (COAL) ---- */
+.arr-tabla { border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.arr-tabla th, .arr-tabla td { padding: 3px 4px; white-space: nowrap; }
+.arr-tabla .arr-n { position: sticky; left: 0; background: var(--card, #fff); z-index: 1; min-width: 190px; max-width: 240px; white-space: normal; }
+.arr-tabla .arr-d { text-align: center; cursor: pointer; font-size: 11px; line-height: 1.2; }
+.arr-tabla .arr-d.fds { color: var(--bad); }
+.arr-tabla .arr-c { text-align: center; padding: 1px; }
+.arr-tabla tr.arr-grupo td { background: var(--navy-soft); font-weight: 600; position: sticky; left: 0; }
+.mk { width: 28px; height: 28px; padding: 0; min-height: 0; border-radius: 6px; font-weight: 700; font-size: 12px; }
+.mk-x { color: var(--muted, #999); background: transparent; }
+.mk-C { background: #1f6f43; color: #fff; border-color: #1f6f43; }
+.mk-M { background: #2b5fa8; color: #fff; border-color: #2b5fa8; }
+.mk-A { background: #b7791f; color: #fff; border-color: #b7791f; }
+.arr-lista { display: grid; gap: 6px; }
+.arr-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line, #ddd); border-radius: 8px; }
+.arr-item.on { background: var(--navy-soft); }
+.arr-item .seg button { min-width: 40px; }
