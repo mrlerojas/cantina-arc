@@ -2,6 +2,7 @@ import { q, get, insert, update, can, currentUnit, todayStr, audit, userName } f
 import {
   precioVigente, stock, registrarVenta, anularVenta, saldoCliente, registrarPago, anularPago, nombreCliente,
   reciboTexto, estadoCuentaTexto, waLink, balanceCantina, METODOS_PAGO, pad, productosModulo, ajustarSaldoAnterior, tipoCorteNombre,
+  configCantina, guardarConfigCantina, esClienteBuque,
 } from '../domain.js';
 import {
   esc, money, fdate, fdt, qty, toast, attempt, modal, askMotivo, exportCSV, printDoc, rangeBar, bindRange,
@@ -243,6 +244,8 @@ export function clienteForm(c, onSave, tipoDefault = 'tripulacion') {
         <label class="field"><span>Apellido</span><input name="apellido" value="${esc(c?.apellido || '')}" required></label>
         <label class="field"><span>Nombre</span><input name="nombre" value="${esc(c?.nombre || '')}"></label>
         <label class="field full"><span>Teléfono (WhatsApp)</span><input name="telefono" type="tel" inputmode="numeric" value="${esc(c?.telefono || '')}"></label>
+        <label class="full row small" style="gap:8px;align-items:flex-start"><input type="checkbox" name="sin_comision" ${esClienteBuque(c) ? 'checked' : ''} ${can('admin') ? '' : 'disabled'} style="margin-top:3px">
+          <span><b>Es el buque</b> (consumo de la unidad): sus compras no generan comisión para el cantinero.${can('admin') ? '' : ' Solo el administrador lo cambia.'}</span></label>
         ${c && can('admin') ? `<div class="full"><h3 style="margin:6px 0 0">Saldo anterior <span class="small muted">(deuda traída de otro sistema; solo el administrador)</span></h3></div>
           <label class="field"><span>Saldo anterior</span><input name="saldo_inicial" type="number" min="0" inputmode="numeric" value="${c.saldo_inicial || 0}"></label>
           <label class="field"><span>Motivo si lo cambia</span><input name="motivo_saldo" placeholder="Ej.: abonó $20.000 en Treinta"></label>` : ''}
@@ -256,8 +259,10 @@ export function clienteForm(c, onSave, tipoDefault = 'tripulacion') {
       if (f.saldo_inicial && (+f.saldo_inicial.value || 0) !== (c.saldo_inicial || 0)) {
         if (!attempt(() => ajustarSaldoAnterior(c.id, f.saldo_inicial.value, f.motivo_saldo.value))) return;
       }
+      if (can('admin') && f.sin_comision.checked !== esClienteBuque(c)) data.sin_comision = f.sin_comision.checked;
       const row = c ? update('clientes', c.id, data) : insert('clientes', data);
-      audit(c ? 'Cliente modificado' : 'Cliente creado', 'clientes', row.id, nombreCliente(row));
+      audit(c ? 'Cliente modificado' : 'Cliente creado', 'clientes', row.id, nombreCliente(row)
+        + ('sin_comision' in data ? (data.sin_comision ? ' · marcado como el buque (sin comisión)' : ' · ya no es el buque (genera comisión)') : ''));
       api.close(); onSave && onSave(row);
     },
   });
@@ -444,7 +449,9 @@ export function balance(_p, el) {
     const b = balanceCantina(st.d1, st.d2);
     el.innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="row">${rangeBar(st)}<span class="spacer"></span>
-        <button id="csv">Exportar Excel</button><button class="primary" id="pdf">Imprimir / PDF</button></div></div>
+        ${can('admin') ? '<button id="cfg">⚙ Comisión del cantinero</button>' : ''}<button id="csv">Exportar Excel</button><button class="primary" id="pdf">Imprimir / PDF</button></div></div>
+      ${b.gastosDetalle.some(g => /cantiner|comisi/i.test(g.concepto || '')) ? `<div class="card" style="margin-bottom:14px;border-color:var(--warn)"><b>Ojo:</b> hay gastos del periodo que parecen el pago del cantinero
+        (${esc(b.gastosDetalle.filter(g => /cantiner|comisi/i.test(g.concepto || '')).map(g => g.concepto).join(', '))}). El balance ya resta el pago del cantinero; si además está como gasto, queda restado dos veces.</div>` : ''}
       <div class="grid grid-4" style="margin-bottom:14px">
         ${kpi('Ventas', money(b.ingresos.total), `${b.numVentas} ventas`)}
         ${kpi('Costo mercancía', money(b.resultado.costo))}
@@ -455,8 +462,46 @@ export function balance(_p, el) {
     bindRange(el, st, render);
     el.querySelector('#pdf').onclick = () => printDoc(docHead('BALANCE CANTINA', b) + balanceHTML(b));
     el.querySelector('#csv').onclick = () => exportCSV(`balance_cantina_${st.d1}_${st.d2}`, balanceRows(b));
+    el.querySelector('#cfg')?.addEventListener('click', () => comisionForm(render));
   };
   render();
+}
+
+function comisionForm(done) {
+  const c = configCantina();
+  modal({
+    title: 'Comisión del cantinero',
+    body: `<p class="small muted" style="margin-top:0">El cantinero recibe este porcentaje sobre las ventas del periodo valoradas a precio de tripulación, sin contar las ventas al buque
+      (el cliente marcado "Es el buque"). Se le descuentan los faltantes de los cortes de inventario; los vencidos y dañados los asume el buque.</p>
+      <div class="form-grid">
+        <label class="field"><span>Comisión (% sobre las ventas)</span><input id="pct" type="number" min="0" max="100" step="0.1" inputmode="decimal" value="${c.porcentaje}"></label>
+        <label class="field"><span>Los faltantes se le descuentan a</span><select id="fa">
+          <option value="costo" ${c.faltantes_a === 'costo' ? 'selected' : ''}>Precio de costo</option>
+          <option value="precio" ${c.faltantes_a === 'precio' ? 'selected' : ''}>Precio de venta (tripulación)</option></select></label>
+      </div>`,
+    foot: `<button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>`,
+    onMount: (m, api) => m.querySelector('#ok').onclick = () => {
+      if (attempt(() => (guardarConfigCantina({ porcentaje: m.querySelector('#pct').value, faltantes_a: m.querySelector('#fa').value }), true))) {
+        toast('Comisión guardada'); api.close(); done();
+      }
+    },
+  });
+}
+
+// Liquidación del pago al cantinero (comisión menos faltantes).
+function cantineroHTML(l) {
+  const tr = (t, v, cls = '') => `<tr class="${cls}"><td>${t}</td><td class="num">${money(v)}</td></tr>`;
+  return `<div class="card"><h3 style="margin-bottom:8px">Pago del cantinero</h3><table><tbody>
+    <tr><td class="small muted">Ventas cobradas en el periodo</td><td class="num small muted">${money(l.ventas)}</td></tr>
+    ${tr('Ventas valoradas a precio de tripulación', l.ventasTrip)}
+    ${tr(`(−) Ventas al buque, sin comisión${l.numVentasBuque ? ` (${l.numVentasBuque})` : ''}`, l.ventasBuque)}
+    ${tr('Base de la comisión', l.base)}
+    ${tr(`Comisión ${String(l.porcentaje).replace('.', ',')}%`, l.comision, 'total')}
+    ${tr(`(−) Faltantes de inventario (a ${l.faltantes_a === 'costo' ? 'costo' : 'precio de venta'})`, l.faltantes)}
+    ${l.faltantesDetalle.map(f => `<tr><td class="small muted" style="padding-left:20px">${esc(f.nombre)} × ${qty(f.cantidad)} · corte Nº ${f.corte}</td><td class="num small muted">${money(f.valor)}</td></tr>`).join('')}
+    ${tr(l.pago >= 0 ? 'Pago al cantinero' : 'El cantinero debe (faltantes mayores que la comisión)', Math.abs(l.pago), 'total')}
+  </tbody></table>
+  <p class="small muted" style="margin:6px 0 0">La comisión se liquida como si todo se hubiera vendido a precio de tripulación: lo que se cobra de más a los externos no le genera comisión. Vencidos y dañados no se le descuentan: los asume el buque.</p></div>`;
 }
 
 function docHead(titulo, b) {
@@ -471,7 +516,9 @@ function balanceRows(b) {
     [], ['EGRESOS'], ['Compras', b.egresos.compras], ['Gastos', b.egresos.gastos], ['Total egresos', b.egresos.total],
     [], ['INVENTARIO (a costo)'], ['Inventario inicial', b.inventario.inicial], ['Entradas', b.inventario.entradas], ['Salidas', b.inventario.salidas], ['Inventario final', b.inventario.final],
     [], ['CUENTAS POR COBRAR'], ['Saldo inicial', b.cxc.inicial], ['Nuevos créditos', b.cxc.nuevos], ['Pagos recibidos', b.cxc.pagos], ['Saldo final', b.cxc.final],
-    [], ['RESULTADO'], ['Ventas', b.resultado.ventas], ['Costo de mercancía', b.resultado.costo], ['Utilidad bruta', b.resultado.utilidadBruta], ['Gastos', b.resultado.gastos], ['Pérdidas por bajas (corte de inventario)', b.resultado.bajas], ...Object.entries(b.perdidas.porTipo).map(([k, v]) => ['  ' + tipoCorteNombre(k), v]), ['Sobrantes de inventario', b.resultado.sobrantes], ['Ganancia', b.resultado.ganancia],
+    [], ['RESULTADO'], ['Ventas', b.resultado.ventas], ['Costo de mercancía', b.resultado.costo], ['Utilidad bruta', b.resultado.utilidadBruta], ['Gastos', b.resultado.gastos], ['Pérdidas por bajas (corte de inventario)', b.resultado.bajas], ...Object.entries(b.perdidas.porTipo).map(([k, v]) => ['  ' + tipoCorteNombre(k), v]), ['Sobrantes de inventario', b.resultado.sobrantes], ['Pago del cantinero (comisión − faltantes)', b.resultado.pagoCantinero], ['Ganancia', b.resultado.ganancia],
+    [], ['PAGO DEL CANTINERO'], ['Ventas cobradas en el periodo', b.cantinero.ventas], ['Ventas a precio de tripulación', b.cantinero.ventasTrip], ['Ventas al buque a precio de tripulación (sin comisión)', b.cantinero.ventasBuque], ['Base de la comisión', b.cantinero.base], [`Comisión ${b.cantinero.porcentaje}%`, b.cantinero.comision],
+    [`Faltantes (a ${b.cantinero.faltantes_a === 'costo' ? 'costo' : 'precio de venta'})`, b.cantinero.faltantes], ...b.cantinero.faltantesDetalle.map(f => [`  ${f.nombre} x ${f.cantidad} (corte ${f.corte})`, f.valor]), ['Pago al cantinero', b.cantinero.pago],
     [], ['FLUJO DE CAJA'], ['Recaudo de ventas', b.caja.recaudoVentas], ['Pagos de créditos', b.caja.pagos], ...Object.entries(b.caja.porMetodo).map(([k, v]) => ['  ' + k, v]), ['Compras y gastos', -b.caja.egresos], ['Neto', b.caja.neto],
   ];
 }
@@ -490,7 +537,8 @@ function balanceHTML(b) {
     <div class="stack">
       ${sec('Ingresos', tr('Ventas tripulación', b.ingresos.tripulacion) + tr('Ventas externos', b.ingresos.externos) + tr('Total ingresos', b.ingresos.total, 'total'))}
       ${sec('Egresos', tr('Compras', b.egresos.compras) + tr('Gastos', b.egresos.gastos) + tr('Total egresos', b.egresos.total, 'total'))}
-      ${sec('Resultado', tr('Ventas', b.resultado.ventas) + tr('(−) Costo de mercancía vendida', b.resultado.costo) + tr('Utilidad bruta', b.resultado.utilidadBruta) + tr('(−) Gastos', b.resultado.gastos) + perdidasHTML(b.perdidas) + tr('Ganancia', b.resultado.ganancia, 'total'))}
+      ${sec('Resultado', tr('Ventas', b.resultado.ventas) + tr('(−) Costo de mercancía vendida', b.resultado.costo) + tr('Utilidad bruta', b.resultado.utilidadBruta) + tr('(−) Gastos', b.resultado.gastos) + perdidasHTML(b.perdidas) + tr('(−) Pago del cantinero (comisión − faltantes)', b.resultado.pagoCantinero) + tr('Ganancia', b.resultado.ganancia, 'total'))}
+      ${cantineroHTML(b.cantinero)}
     </div>
     <div class="stack">
       ${sec('Inventario (valorizado a costo)', tr('Inventario inicial', b.inventario.inicial) + tr('(+) Entradas', b.inventario.entradas) + tr('(−) Salidas', b.inventario.salidas) + tr('Inventario final', b.inventario.final, 'total'))}
