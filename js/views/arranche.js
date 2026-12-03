@@ -1,0 +1,221 @@
+// Arranche por persona (COAL): quién comió cada día y cuánto le corresponde pagar.
+// Vista de mes (como la planilla CONTROL ARRANCHE) y vista de día (cómoda en el celular).
+import { q, can, currentUnit, todayStr, addDays } from '../store.js';
+import {
+  personalCoal, guardarPersona, arrancheDia, marcarArranche, aportesArranche, cobroArranche, tarifasArranche, tarifaPersona,
+  nombrePersona, marcaModalidad, MARCAS, TIPOS_PERSONAL, MODALIDADES,
+} from '../domain.js';
+import { esc, money, fdate, toast, attempt, modal, exportCSV, printDoc, emptyRow, kpi } from '../ui.js';
+
+const CICLO = ['', 'C', 'M', 'A'];
+const DIAS = ['Do', 'Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá'];
+
+// Periodo de arranche: del 25 de un mes al 24 del siguiente (se puede cambiar).
+export function periodoArranche(base = todayStr()) {
+  const [y, m, d] = base.split('-').map(Number);
+  const ini = new Date(y, m - 1 - (d < 25 ? 1 : 0), 25);
+  const f = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  const fin = new Date(ini.getFullYear(), ini.getMonth() + 1, 24);
+  return [f(ini), f(fin)];
+}
+
+const st = { vista: matchMedia('(max-width: 760px)').matches ? 'dia' : 'mes', fecha: todayStr(), d1: null, d2: null, verRetirados: false };
+
+export function arranche(params, el) {
+  if (!st.d1) [st.d1, st.d2] = periodoArranche();
+  if (params.f) { st.fecha = params.f; st.vista = 'dia'; if (params.f < st.d1 || params.f > st.d2) [st.d1, st.d2] = periodoArranche(params.f); }
+  const opera = can('coal.operar');
+
+  const render = () => {
+    const scroll = el.querySelector('.arr-wrap')?.scrollLeft;
+    const dias = []; for (let f = st.d1; f <= st.d2 && dias.length < 62; f = addDays(f, 1)) dias.push(f);
+    const cobro = cobroArranche(st.d1, st.d2);
+    // Activos, más los retirados que arrancharon en el periodo (para no perder sus días).
+    const conMarca = new Set(cobro.map(c => c.persona.id));
+    const pers = personalCoal({ todos: true }).filter(p => p.estado === 'activo' || conMarca.has(p.id));
+    const total = cobro.reduce((s, c) => s + c.valor, 0);
+    const porTipo = {}; cobro.forEach(c => { porTipo[c.persona.tipo] = (porTipo[c.persona.tipo] || 0) + c.valor; });
+
+    el.innerHTML = `
+      <div class="card" style="margin-bottom:14px"><div class="row">
+        <div class="seg"><button data-vista="mes" class="${st.vista === 'mes' ? 'on' : ''}">Mes</button><button data-vista="dia" class="${st.vista === 'dia' ? 'on' : ''}">Día</button></div>
+        <label class="field"><span>Periodo desde</span><input type="date" id="d1" value="${st.d1}"></label>
+        <label class="field"><span>hasta</span><input type="date" id="d2" value="${st.d2}"></label>
+        <span class="spacer"></span>
+        <button id="personal">👥 Personal (${pers.filter(p => p.estado === 'activo').length})</button>
+        <button id="cobro">💵 Cobro por persona</button>
+        ${can('admin') || opera ? '<a class="btn" href="#/coal/importar">📥 Importar Excel</a>' : ''}
+      </div></div>
+      <div class="grid grid-4" style="margin-bottom:14px">
+        ${kpi('Total arranche del periodo', money(total), `${cobro.length} personas con marcas`)}
+        ${kpi('Tripulación', money(porTipo.tripulacion || 0))}
+        ${kpi('Militares externos / aspirantes', money((porTipo.externo || 0) + (porTipo.aspirante || 0)))}
+        ${kpi('Civiles', money(porTipo.civil || 0))}
+      </div>
+      ${!pers.length ? `<div class="card"><p>No hay personal en la lista de arranche.</p>
+        <div class="row">${opera ? '<button class="primary" id="agregar0">➕ Agregar persona</button>' : ''}<a class="btn" href="#/coal/importar">📥 Importar desde la planilla de Excel</a></div></div>`
+        : st.vista === 'mes' ? mesHTML(pers, dias, cobro) : diaHTML(pers)}`;
+
+    const wrap = el.querySelector('.arr-wrap'); if (wrap && scroll) wrap.scrollLeft = scroll;
+    el.querySelectorAll('[data-vista]').forEach(b => b.onclick = () => { st.vista = b.dataset.vista; render(); });
+    el.querySelector('#d1').onchange = e => { st.d1 = e.target.value || st.d1; if (st.d2 < st.d1) st.d2 = addDays(st.d1, 30); render(); };
+    el.querySelector('#d2').onchange = e => { st.d2 = e.target.value < st.d1 ? st.d1 : e.target.value; render(); };
+    el.querySelector('#personal').onclick = () => listaPersonal(render);
+    el.querySelector('#cobro').onclick = () => cobroModal(cobro, total);
+    el.querySelector('#agregar0')?.addEventListener('click', () => personaForm(null, render));
+    el.querySelectorAll('[data-persona]').forEach(a => a.onclick = e => { e.preventDefault(); personaForm(personalCoal({ todos: true }).find(p => p.id === a.dataset.persona), render); });
+
+    // Celdas del mes: cada toque pasa a la siguiente marca (vacío → C → M → A → vacío).
+    el.querySelectorAll('[data-cel]').forEach(b => b.onclick = () => {
+      if (!opera) return toast('Solo quien opera COAL puede marcar el arranche.', true);
+      const [pid, f] = b.dataset.cel.split('|');
+      const sig = CICLO[(CICLO.indexOf(b.dataset.m) + 1) % CICLO.length];
+      if (attempt(() => marcarArranche(f, { [pid]: sig }))) render();
+    });
+    el.querySelectorAll('[data-irdia]').forEach(b => b.onclick = () => { st.fecha = b.dataset.irdia; st.vista = 'dia'; render(); });
+
+    // Vista de día
+    if (st.vista === 'dia' && pers.length) {
+      const setF = f => { st.fecha = f; if (f < st.d1 || f > st.d2) [st.d1, st.d2] = periodoArranche(f); render(); };
+      el.querySelector('#fecha').onchange = e => e.target.value && setF(e.target.value);
+      el.querySelector('#prev').onclick = () => setF(addDays(st.fecha, -1));
+      el.querySelector('#next').onclick = () => setF(addDays(st.fecha, 1));
+      el.querySelector('#hoy').onclick = () => setF(todayStr());
+      el.querySelectorAll('[data-marca]').forEach(b => b.onclick = () => {
+        if (!opera) return;
+        const [pid, m] = b.dataset.marca.split('|');
+        const actual = arrancheDia(st.fecha)?.marcas?.[pid] || '';
+        if (attempt(() => marcarArranche(st.fecha, { [pid]: actual === m ? '' : m }))) render();
+      });
+      el.querySelector('#llenar')?.addEventListener('click', () => {
+        const ya = arrancheDia(st.fecha)?.marcas || {};
+        const cambios = {};
+        pers.filter(p => p.estado === 'activo').forEach(p => { const m = marcaModalidad(p.modalidad); if (m && !ya[p.id]) cambios[p.id] = m; });
+        if (!Object.keys(cambios).length) return toast('No hay nadie más para marcar según su modalidad.');
+        if (attempt(() => marcarArranche(st.fecha, cambios))) { toast(`${Object.keys(cambios).length} personas marcadas; ajuste las novedades.`); render(); }
+      });
+      el.querySelector('#copiar')?.addEventListener('click', () => {
+        const ant = arrancheDia(addDays(st.fecha, -1))?.marcas || {};
+        const activos = new Set(pers.filter(p => p.estado === 'activo').map(p => p.id));
+        const cambios = Object.fromEntries(Object.entries(ant).filter(([pid]) => activos.has(pid)));
+        if (!Object.keys(cambios).length) return toast('El día anterior no tiene marcas.', true);
+        if (attempt(() => marcarArranche(st.fecha, cambios))) { toast('Marcas copiadas del día anterior.'); render(); }
+      });
+      el.querySelector('#limpiar')?.addEventListener('click', () => {
+        const ya = arrancheDia(st.fecha)?.marcas || {};
+        if (!Object.keys(ya).length || !confirm(`¿Quitar todas las marcas del ${fdate(st.fecha)}?`)) return;
+        if (attempt(() => marcarArranche(st.fecha, Object.fromEntries(Object.keys(ya).map(k => [k, '']))))) render();
+      });
+    }
+  };
+
+  function mesHTML(pers, dias, cobro) {
+    const marcas = Object.fromEntries(dias.map(f => [f, arrancheDia(f)?.marcas || {}]));
+    const porP = Object.fromEntries(cobro.map(c => [c.persona.id, c]));
+    const tipos = Object.keys(TIPOS_PERSONAL).filter(tp => pers.some(p => p.tipo === tp));
+    const cab = dias.map(f => { const d = new Date(f + 'T12:00'); const w = d.getDay(); return `<th class="arr-d ${w === 0 || w === 6 ? 'fds' : ''}" data-irdia="${f}" title="Ver el día ${fdate(f)}">${DIAS[w]}<br>${d.getDate()}</th>`; }).join('');
+    const filas = tipos.map(tp => `<tr class="arr-grupo"><td colspan="${dias.length + 5}">${TIPOS_PERSONAL[tp]}</td></tr>` + pers.filter(p => p.tipo === tp).map(p => {
+      const c = porP[p.id];
+      return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}</div></td>
+        ${dias.map(f => { const m = marcas[f][p.id] || ''; return `<td class="arr-c"><button data-cel="${p.id}|${f}" data-m="${m}" class="mk mk-${m || 'x'}">${m || '·'}</button></td>`; }).join('')}
+        <td class="num">${c?.C || ''}</td><td class="num">${c?.M || ''}</td><td class="num">${c?.A || ''}</td><td class="num"><b>${c ? money(c.valor) : ''}</b></td></tr>`;
+    }).join('')).join('');
+    const pie = dias.map(f => { const a = aportesArranche(f); return `<td class="num small">${a ? a.personas : ''}</td>`; }).join('');
+    const pieV = dias.map(f => { const a = aportesArranche(f); return `<td class="num small">${a ? Math.round(a.total / 1000) + 'k' : ''}</td>`; }).join('');
+    return `<div class="card"><p class="small muted" style="margin-top:0">Toque una casilla para cambiar la marca: <b>C</b> completo · <b>M</b> medio · <b>A</b> una comida · vacío no arranchó. Toque el día para verlo en lista.</p>
+      <div class="table-wrap arr-wrap"><table class="arr-tabla">
+        <thead><tr><th class="arr-n">Personal</th>${cab}<th class="num">C</th><th class="num">M</th><th class="num">A</th><th class="num">Valor</th></tr></thead>
+        <tbody>${filas}</tbody>
+        <tfoot><tr><td class="arr-n">Personas</td>${pie}<td colspan="4"></td></tr><tr><td class="arr-n">Valor del día</td>${pieV}<td colspan="3"></td><td class="num"><b>${money(cobro.reduce((s, c) => s + c.valor, 0))}</b></td></tr></tfoot>
+      </table></div></div>`;
+  }
+
+  function diaHTML(pers) {
+    const f = st.fecha;
+    const marcas = arrancheDia(f)?.marcas || {};
+    const a = aportesArranche(f);
+    const ta = tarifasArranche();
+    const tipos = Object.keys(TIPOS_PERSONAL).filter(tp => pers.some(p => p.tipo === tp));
+    return `<div class="card">
+      <div class="row" style="margin-bottom:10px">
+        <button id="prev" class="icon-btn">‹</button><input type="date" id="fecha" value="${f}" style="width:auto"><button id="next" class="icon-btn">›</button>
+        <button id="hoy" class="sm">Hoy</button>
+        <span class="muted">${new Date(f + 'T12:00').toLocaleDateString('es-CO', { weekday: 'long' })}</span>
+        <span class="spacer"></span>
+        <b>${a ? `${a.personas} personas · ${money(a.total)}` : 'Sin marcas'}</b>
+      </div>
+      ${opera ? `<div class="row" style="margin-bottom:10px">
+        <button id="llenar" class="primary sm">Llenar según modalidad</button><button id="copiar" class="sm">Copiar día anterior</button><button id="limpiar" class="sm ghost">Quitar marcas</button>
+        <a class="btn sm" href="#/coal/dia?f=${f}">Registro diario →</a></div>` : ''}
+      ${tipos.map(tp => `<h3 style="margin:14px 0 6px">${TIPOS_PERSONAL[tp]}</h3><div class="arr-lista">
+        ${pers.filter(p => p.tipo === tp).map(p => { const m = marcas[p.id] || ''; return `<div class="arr-item ${m ? 'on' : ''}">
+          <div><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}${m ? ' · ' + money(tarifaPersona(p, m, ta)) : ''}</div></div>
+          <div class="seg">${Object.keys(MARCAS).map(k => `<button data-marca="${p.id}|${k}" class="${m === k ? 'on' : ''}" title="${MARCAS[k]}" ${opera ? '' : 'disabled'}>${k}</button>`).join('')}</div>
+        </div>`; }).join('')}</div>`).join('')}
+    </div>`;
+  }
+
+  render();
+}
+
+// ---------------- Personal ----------------
+function listaPersonal(done) {
+  const opera = can('coal.operar');
+  const ta = tarifasArranche();
+  const pintar = m => {
+    const todos = personalCoal({ todos: true });
+    m.querySelector('.modal-body').innerHTML = `
+      ${opera ? '<div class="row" style="margin-bottom:10px"><button class="primary sm" id="nuevo">➕ Agregar persona</button></div>' : ''}
+      <div class="table-wrap"><table><thead><tr><th>Nombre</th><th>Categoría</th><th>Modalidad</th><th class="num">C / M / A</th><th>Estado</th></tr></thead>
+      <tbody>${todos.map(p => `<tr class="${p.estado === 'activo' ? '' : 'anulado'}"><td><a href="#" data-ed="${p.id}">${esc(nombrePersona(p))}</a></td><td>${TIPOS_PERSONAL[p.tipo]}</td><td>${esc(p.modalidad)}</td>
+        <td class="num small">${Object.keys(MARCAS).map(k => money(tarifaPersona(p, k, ta)) + (p.tarifas?.[k] != null ? '*' : '')).join(' / ')}</td><td>${p.estado === 'activo' ? 'Activo' : 'Retirado'}</td></tr>`).join('') || emptyRow(5)}</tbody></table></div>
+      <p class="small muted">* tarifa propia de la persona. Las demás salen de <a href="#/coal/tarifas">Tarifas y reglas</a>. Retire a quien ya no arranche: sus días anteriores se conservan.</p>`;
+    m.querySelector('#nuevo')?.addEventListener('click', () => personaForm(null, () => { pintar(m); done(); }));
+    m.querySelectorAll('[data-ed]').forEach(a => a.onclick = e => { e.preventDefault(); personaForm(todos.find(p => p.id === a.dataset.ed), () => { pintar(m); done(); }); });
+  };
+  modal({ title: 'Personal del arranche', body: '', wide: true, onMount: m => pintar(m) });
+}
+
+function personaForm(p, done) {
+  const opera = can('coal.operar');
+  const dis = opera ? '' : 'disabled';
+  modal({
+    title: p ? 'Editar persona' : 'Agregar persona',
+    body: `<form id="pf" class="stack"><div class="form-grid">
+      <label class="field"><span>Grado</span><input name="grado" value="${esc(p?.grado || '')}" ${dis}></label>
+      <label class="field"><span>Apellidos y nombres</span><input name="nombre" value="${esc(p?.nombre || '')}" required ${dis}></label>
+      <label class="field"><span>Categoría</span><select name="tipo" ${dis}>${Object.entries(TIPOS_PERSONAL).map(([k, l]) => `<option value="${k}" ${p?.tipo === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>Modalidad</span><select name="modalidad" ${dis}>${[...new Set([...MODALIDADES, p?.modalidad].filter(Boolean))].map(m => `<option ${p?.modalidad === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+      ${Object.entries(MARCAS).map(([k, l]) => `<label class="field"><span>Tarifa propia ${l.toLowerCase()} (${k})</span><input type="number" min="0" name="t_${k}" value="${p?.tarifas?.[k] ?? ''}" placeholder="La de su categoría" ${dis}></label>`).join('')}
+      <label class="field"><span>Estado</span><select name="estado" ${dis}><option value="activo">Activo</option><option value="retirado" ${p?.estado === 'retirado' ? 'selected' : ''}>Retirado (ya no arrancha)</option></select></label>
+    </div></form>`,
+    foot: opera ? '<button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>' : '<button data-close>Cerrar</button>',
+    onMount: m => m.querySelector('#ok')?.addEventListener('click', () => {
+      const f = m.querySelector('#pf');
+      const r = attempt(() => guardarPersona({
+        id: p?.id, grado: f.grado.value, nombre: f.nombre.value, tipo: f.tipo.value, modalidad: f.modalidad.value, estado: f.estado.value, orden: p?.orden,
+        tarifas: Object.fromEntries(Object.keys(MARCAS).map(k => [k, f['t_' + k].value])),
+      }));
+      if (r) { m.querySelector('[data-close]').click(); toast('Persona guardada'); done(); }
+    }),
+  });
+}
+
+// ---------------- Cobro por persona ----------------
+function cobroModal(cobro, total) {
+  const filas = [...cobro].sort((a, b) => Object.keys(TIPOS_PERSONAL).indexOf(a.persona.tipo) - Object.keys(TIPOS_PERSONAL).indexOf(b.persona.tipo) || (a.persona.orden ?? 9999) - (b.persona.orden ?? 9999));
+  const tabla = `<table><thead><tr><th>Nombre</th><th>Categoría</th><th class="num">C</th><th class="num">M</th><th class="num">A</th><th class="num">Valor</th></tr></thead><tbody>
+    ${filas.map(c => `<tr><td>${esc(nombrePersona(c.persona))}</td><td>${TIPOS_PERSONAL[c.persona.tipo]}</td><td class="num">${c.C}</td><td class="num">${c.M}</td><td class="num">${c.A}</td><td class="num">${money(c.valor)}</td></tr>`).join('') || emptyRow(6)}
+    <tr class="total"><td colspan="5">Total</td><td class="num">${money(total)}</td></tr></tbody></table>`;
+  modal({
+    title: `Cobro por persona · ${fdate(st.d1)} a ${fdate(st.d2)}`, wide: true,
+    body: `<div class="table-wrap">${tabla}</div>`,
+    foot: '<button id="csv">Exportar Excel</button><button class="primary" id="pdf">Imprimir / PDF</button>',
+    onMount: m => {
+      m.querySelector('#csv').onclick = () => exportCSV(`cobro_arranche_${st.d1}_${st.d2}`, [['Grado', 'Nombre', 'Categoría', 'Completo', 'Medio', 'Una comida', 'Valor'],
+        ...filas.map(c => [c.persona.grado || '', c.persona.nombre, TIPOS_PERSONAL[c.persona.tipo], c.C, c.M, c.A, c.valor]), ['', 'TOTAL', '', '', '', '', total]]);
+      m.querySelector('#pdf').onclick = () => printDoc(`<div class="doc-head"><h1>${esc(currentUnit().nombre)}</h1><b>CONTROL DE ARRANCHE — COBRO POR PERSONA</b><br>Periodo: ${fdate(st.d1)} al ${fdate(st.d2)}</div>${tabla}
+        <div class="firmas"><div>Elaboró<br>Logístico COAL</div><div>Revisó<br>Segundo Comandante</div><div>Aprobó<br>Comandante</div></div>`);
+    },
+  });
+}

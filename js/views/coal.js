@@ -1,6 +1,6 @@
 import { q, get, can, currentUnit, todayStr, addDays, userName } from '../store.js';
 import {
-  tarifas, guardarTarifas, diaCoal, guardarDia, aportesDia, personasDia, esFinDeSemana, recetasActivas, guardarReceta,
+  tarifas, guardarTarifas, tarifasArranche, aportesArranche, TIPOS_PERSONAL, MARCAS, nombrePersona, diaCoal, guardarDia, aportesDia, personasDia, esFinDeSemana, recetasActivas, guardarReceta,
   costoReceta, guardarMenu, registrarConsumo, anularConsumo, registrarOperacional, anularOperacional, resumenCoalDia,
   balanceCoal, stock, costoPromedio, productosModulo, valorInventario, COMIDAS, ORIGENES, r3, tipoCorteNombre,
 } from '../domain.js';
@@ -24,6 +24,7 @@ export function dia(params, el) {
     const fds = esFinDeSemana(f);
     const v = d || { situacion: 'puerto', servicio: !(fds && t.reglas.puerto_fds_sin_servicio), militar: {}, civil: {} };
     const r = resumenCoalDia(f, t);
+    const arr = aportesArranche(f, t);
     const menus = q('menus', m => m.fecha === f && m.estado === 'activo');
     const recetas = recetasActivas();
     const num = (name, val) => `<input type="number" min="0" inputmode="numeric" name="${name}" value="${val ?? ''}" ${opera ? '' : 'disabled'}>`;
@@ -58,7 +59,12 @@ export function dia(params, el) {
               <label class="check"><input type="checkbox" name="servicio" ${v.servicio !== false ? 'checked' : ''} ${opera ? '' : 'disabled'}> Se prepara alimentación</label>
             </div>
             ${fds && !d && t.reglas.puerto_fds_sin_servicio ? '<p class="small muted" style="margin:0">Regla: en puerto los fines de semana puede no prepararse comida. Márquelo si hubo servicio.</p>' : ''}
-            <div class="form-grid">
+            ${arr ? `<div class="card" style="background:var(--navy-soft);border:0;box-shadow:none">
+              <div class="row"><b>Arranche por persona</b><span class="spacer"></span><a class="btn sm" href="#/coal/arranche?f=${f}">Ver / marcar</a></div>
+              <div class="small">${arr.personas} personas · ${arr.conteo.C} completo · ${arr.conteo.M} medio · ${arr.conteo.A} una comida — ${money(arr.total)}</div>
+              <div class="small muted">Los aportes de este día salen del arranche. Abajo registre solo adicionales que no estén en la lista.</div>
+            </div>` : `<p class="small muted" style="margin:0">¿Cobra por persona? Marque el día en el <a href="#/coal/arranche?f=${f}">arranche</a> y los aportes se calculan solos.</p>`}
+            <div class="form-grid" ${arr ? 'style="display:none"' : ''}>
               <label class="field"><span>Tripulación — completo (${money(t.completo)})</span>${num('completo', v.completo)}</label>
               <label class="field"><span>Medio arranche (${money(v.situacion === 'navegando' && t.reglas.navegando_cobra_completo ? t.completo : t.medio)})</span>${num('medio', v.medio)}</label>
               <label class="field"><span>Personal de guardia (${money(t.reglas.guardia_completo ? t.completo : t.medio)})</span>${num('guardia', v.guardia)}</label>
@@ -121,12 +127,12 @@ export function dia(params, el) {
       obs: form.obs.value.trim(),
     });
     const calc = () => {
-      const x = read(); const a = aportesDia(x, t);
+      const x = read(); const a = aportesDia(x, t, arr);
       el.querySelector('#calc').innerHTML = `
         <div class="row small"><span>Tripulación</span><span class="spacer"></span>${money(a.tripulacion)}</div>
         <div class="row small"><span>Militares</span><span class="spacer"></span>${money(a.militares)}</div>
         <div class="row small"><span>Civiles</span><span class="spacer"></span>${money(a.civiles)}</div>
-        <div class="row"><b>Total aportes · ${personasDia(x)} personas</b><span class="spacer"></span><b>${money(a.total)}</b></div>`;
+        <div class="row"><b>Total aportes · ${a.personas} personas</b><span class="spacer"></span><b>${money(a.total)}</b></div>`;
     };
     form.oninput = calc; calc();
     el.querySelectorAll('[data-sit]').forEach(b => b.onclick = () => {
@@ -331,7 +337,7 @@ export function operacionales(_p, el) {
 
 // ============================ TARIFAS ============================
 export function tarifasView(_p, el) {
-  const t = tarifas();
+  const t = tarifas(), ta = tarifasArranche(t);
   const edit = can('coal.operar') || can('admin');
   const inp = (name, v) => `<input type="number" min="0" name="${name}" value="${v}" ${edit ? '' : 'disabled'}>`;
   el.innerHTML = `
@@ -341,6 +347,11 @@ export function tarifasView(_p, el) {
           <label class="field"><span>Completo (desayuno + almuerzo + cena)</span>${inp('completo', t.completo)}</label>
           <label class="field"><span>Medio arranche (desayuno + almuerzo)</span>${inp('medio', t.medio)}</label>
         </div></div>
+      <div class="card"><h2 style="margin-bottom:4px">Arranche por persona</h2>
+        <p class="small muted" style="margin:0 0 10px">Valor del día según la marca en el <a href="#/coal/arranche">arranche</a>. A una persona se le puede fijar una tarifa propia en su ficha.</p>
+        <div class="table-wrap"><table class="lines"><thead><tr><th></th>${Object.entries(MARCAS).map(([k, l]) => `<th>${k} · ${l}</th>`).join('')}</tr></thead><tbody>
+          ${Object.entries(TIPOS_PERSONAL).map(([tp, l]) => `<tr><td>${l}</td>${Object.keys(MARCAS).map(k => `<td>${inp(`ar_${tp}_${k}`, ta[tp][k])}</td>`).join('')}</tr>`).join('')}
+        </tbody></table></div></div>
       <div class="card"><h2 style="margin-bottom:12px">Personal adicional por comida</h2>
         <div class="table-wrap"><table class="lines"><thead><tr><th></th><th>Desayuno</th><th>Almuerzo</th><th>Cena</th></tr></thead><tbody>
           <tr><td>Personal militar</td><td>${inp('m_desayuno', t.militar.desayuno)}</td><td>${inp('m_almuerzo', t.militar.almuerzo)}</td><td>${inp('m_cena', t.militar.cena)}</td></tr>
@@ -364,6 +375,7 @@ export function tarifasView(_p, el) {
       completo: n0(f.completo.value), medio: n0(f.medio.value),
       militar: { desayuno: n0(f.m_desayuno.value), almuerzo: n0(f.m_almuerzo.value), cena: n0(f.m_cena.value) },
       civil: { desayuno: n0(f.c_desayuno.value), almuerzo: n0(f.c_almuerzo.value), cena: n0(f.c_cena.value) },
+      arranche: Object.fromEntries(Object.keys(TIPOS_PERSONAL).map(tp => [tp, Object.fromEntries(Object.keys(MARCAS).map(k => [k, n0(f[`ar_${tp}_${k}`].value)]))])),
       reglas: { navegando_cobra_completo: f.navegando_cobra_completo.checked, guardia_completo: f.guardia_completo.checked, puerto_fds_sin_servicio: f.puerto_fds_sin_servicio.checked, recepcion_guardia: f.recepcion_guardia.checked },
     });
     toast('Tarifas guardadas. Aplican a los cálculos desde ahora.');
@@ -480,15 +492,28 @@ function parteHTML(f) {
   const tarGuardia = t.reglas.guardia_completo ? t.completo : t.medio;
   const row = (l, n, tar) => `<tr><td>${l}</td><td class="num">${n0(n)}</td><td class="num">${money(tar)}</td><td class="num">${money(n0(n) * tar)}</td></tr>`;
   const sinServ = d.servicio === false;
+  const arr = r.aportes.arranche;
+  // Agrupa el arranche por categoría, marca y tarifa: quien tiene tarifa propia sale en su propia línea.
+  const arrRows = a => {
+    const g = {};
+    const ta = tarifasArranche(t);
+    a.detalle.forEach(x => { const k = x.persona.tipo + '|' + x.marca + '|' + x.valor; (g[k] ||= { n: 0, nombres: [] }); g[k].n++; g[k].nombres.push(nombrePersona(x.persona)); });
+    const ord = k => { const [tp, m, v] = k.split('|'); return Object.keys(TIPOS_PERSONAL).indexOf(tp) * 1e9 + Object.keys(MARCAS).indexOf(m) * 1e7 + +v; };
+    return Object.entries(g).sort((a, b) => ord(a[0]) - ord(b[0])).map(([k, x]) => { const [tp, m, v] = k.split('|'); const especial = +v !== ta[tp][m]; // tarifa propia: se nombra a quién corresponde
+      return row(`${TIPOS_PERSONAL[tp]} — ${MARCAS[m].toLowerCase()}${especial ? ` (${esc(x.nombres.join(', '))})` : ''}`, x.n, +v); }).join('');
+  };
+  const anexo = arr ? `<h2>Anexo. Personal que arranchó</h2><table><thead><tr><th>Nombre</th><th>Categoría</th><th>Marca</th><th class="num">Valor</th></tr></thead><tbody>
+    ${arr.detalle.map(x => `<tr><td>${esc(nombrePersona(x.persona))}</td><td>${TIPOS_PERSONAL[x.persona.tipo]}</td><td>${MARCAS[x.marca]}</td><td class="num">${money(x.valor)}</td></tr>`).join('')}</tbody></table>` : '';
   return `
     <div class="doc-head"><h1>${esc(un.nombre)}</h1><b>PARTE DIARIO DE ALIMENTACIÓN — COAL</b><br>
       Fecha: ${fdate(f)} · ${new Date(f + 'T12:00').toLocaleDateString('es-CO', { weekday: 'long' }).toUpperCase()} · Situación: ${r.dia ? (sinServ ? 'SIN SERVICIO DE ALIMENTACIÓN' : navegando ? 'NAVEGANDO' : 'EN PUERTO') : 'SIN REGISTRO'}</div>
     <h2>1. Personal alimentado</h2>
     <table><thead><tr><th>Categoría</th><th class="num">Cantidad</th><th class="num">Tarifa</th><th class="num">Valor</th></tr></thead><tbody>
+      ${arr ? arrRows(arr) : `
       ${row('Tripulación — completo', sinServ ? 0 : d.completo, t.completo)}
       ${row('Tripulación — medio arranche', sinServ ? 0 : d.medio, tarMedio)}
       ${row('Personal de guardia', sinServ ? 0 : d.guardia, tarGuardia)}
-      ${row('Adicional / comisión', sinServ ? 0 : d.adicional_completo, t.completo)}
+      ${row('Adicional / comisión', sinServ ? 0 : d.adicional_completo, t.completo)}`}
       ${['desayuno', 'almuerzo', 'cena'].map(k => row(`Militar — ${COMIDAS[k].toLowerCase()}`, sinServ ? 0 : d.militar?.[k], t.militar[k])).join('')}
       ${['desayuno', 'almuerzo', 'cena'].map(k => row(`Civil — ${COMIDAS[k].toLowerCase()}`, sinServ ? 0 : d.civil?.[k], t.civil[k])).join('')}
       <tr class="total"><td>Total personas / aportes</td><td class="num">${r.personas}</td><td></td><td class="num">${money(r.aportes.total)}</td></tr>
@@ -509,5 +534,6 @@ function parteHTML(f) {
       <tr class="total"><td>Diferencia (aportes − convencionales)</td><td class="num">${money(r.diferencia)}</td></tr>
     </tbody></table>
     ${d.obs ? `<h2>5. Observaciones</h2><p>${esc(d.obs)}</p>` : ''}
+    ${anexo}
     <div class="firmas"><div>Elaboró<br>Logístico COAL</div><div>Revisó<br>Segundo Comandante</div><div>Aprobó<br>Comandante</div></div>`;
 }
