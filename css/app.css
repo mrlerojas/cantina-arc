@@ -365,3 +365,6 @@ tr.clickable:hover td { background: #f8f9fb; }
 .arr-item.on { background: var(--navy-soft); }
 .arr-item .seg button { min-width: 40px; }
 .arr-todo { font-size: 11px; padding: 0 4px; min-height: 0; height: 20px; }
+.grupos-arr input[data-g=nombre] { min-width: 170px; }
+.grupos-arr input[type=number] { min-width: 92px; }
+.grupos-arr select { min-width: 110px; }
