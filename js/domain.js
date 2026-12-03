@@ -792,6 +792,51 @@ export function marcarArranche(fecha, cambios) {
   return row;
 }
 
+// Eliminar a alguien de la lista (p. ej. un registro que no es una persona). Sus marcas se quitan
+// de todos los días, así que también deja de cobrársele. Para quien solo dejó de arranchar: retirarlo.
+export function eliminarPersona(id) {
+  exigir('coal.operar', 'coal');
+  const p = get('coal_personal', id);
+  if (!p || p.estado === 'eliminado') throw new Error('Persona no encontrada.');
+  let dias = 0;
+  q('coal_arranche', a => a.estado === 'activo' && a.marcas && id in a.marcas).forEach(a => {
+    const marcas = { ...a.marcas }; delete marcas[id];
+    update('coal_arranche', a.id, { marcas }); dias++;
+  });
+  update('coal_personal', id, { estado: 'eliminado' });
+  audit('Persona eliminada del arranche', 'coal_personal', id, `${nombrePersona(p)}${dias ? ` — se quitaron sus marcas de ${dias} día(s)` : ''}`);
+  return dias;
+}
+export const diasConMarca = id => q('coal_arranche', a => a.estado === 'activo' && a.marcas && id in a.marcas).length;
+
+// Marcar varios días de una vez.
+// marca: 'modalidad' (C para COMPLETO, M para MEDIO; los demás se saltan), 'C', 'M', 'A' o '' (borrar).
+// personas: ids, o null para todo el personal activo. sobrescribir: si es falso, solo llena casillas vacías.
+export function llenarArranche({ desde, hasta, personas = null, marca = 'modalidad', finesDeSemana = false, sobrescribir = false }) {
+  exigir('coal.operar', 'coal');
+  if (!desde || !hasta || hasta < desde) throw new Error('Revise las fechas.');
+  if (marca && marca !== 'modalidad' && !MARCAS[marca]) throw new Error('Marca inválida.');
+  const lista = (personas ? personas.map(id => get('coal_personal', id)) : personalCoal()).filter(p => p && p.estado === 'activo');
+  if (!lista.length) throw new Error('No hay personas para marcar.');
+  let dias = 0, marcas = 0;
+  for (let f = desde, n = 0; f <= hasta && n < 92; f = addDays(f, 1), n++) {
+    if (!finesDeSemana && esFinDeSemana(f)) continue;
+    const ya = arrancheDia(f)?.marcas || {};
+    const cambios = {};
+    lista.forEach(p => {
+      const m = marca === 'modalidad' ? marcaModalidad(p.modalidad) : marca;
+      if (marca === 'modalidad' && !m) return;
+      if (!sobrescribir && ya[p.id] && m) return;
+      if ((ya[p.id] || '') !== m) cambios[p.id] = m;
+    });
+    if (!Object.keys(cambios).length) continue;
+    marcarArranche(f, cambios);
+    dias++; marcas += Object.keys(cambios).length;
+  }
+  if (dias) audit('Arranche llenado por periodo', 'coal_arranche', '', `${desde} a ${hasta}: ${marca === 'modalidad' ? 'según modalidad' : marca ? MARCAS[marca] : 'borrar'}, ${lista.length} persona(s), ${marcas} casillas`);
+  return { dias, marcas };
+}
+
 // Aportes del día según el arranche; null si ese día no tiene marcas.
 export function aportesArranche(fecha, t = tarifas()) {
   const a = arrancheDia(fecha);
