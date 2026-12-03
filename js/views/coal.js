@@ -1,6 +1,6 @@
 import { q, get, can, currentUnit, todayStr, addDays, userName } from '../store.js';
 import {
-  tarifas, guardarTarifas, tarifasArranche, aportesArranche, TIPOS_PERSONAL, MARCAS, nombrePersona, diaCoal, guardarDia, aportesDia, personasDia, esFinDeSemana, recetasActivas, guardarReceta,
+  tarifas, guardarTarifas, tarifasArranche, gruposArranche, CUENTAS_APORTE, nombreTipo, ordenTipo, aportesArranche, TIPOS_PERSONAL, MARCAS, nombrePersona, diaCoal, guardarDia, aportesDia, personasDia, esFinDeSemana, recetasActivas, guardarReceta,
   costoReceta, guardarMenu, registrarConsumo, anularConsumo, registrarOperacional, anularOperacional, resumenCoalDia,
   balanceCoal, stock, costoPromedio, productosModulo, valorInventario, COMIDAS, ORIGENES, r3, tipoCorteNombre,
 } from '../domain.js';
@@ -351,7 +351,13 @@ export function tarifasView(_p, el) {
         <p class="small muted" style="margin:0 0 10px">Valor del día según la marca en el <a href="#/coal/arranche">arranche</a>. A una persona se le puede fijar una tarifa propia en su ficha.</p>
         <div class="table-wrap"><table class="lines"><thead><tr><th></th>${Object.entries(MARCAS).map(([k, l]) => `<th>${k} · ${l}</th>`).join('')}</tr></thead><tbody>
           ${Object.entries(TIPOS_PERSONAL).map(([tp, l]) => `<tr><td>${l}</td>${Object.keys(MARCAS).map(k => `<td>${inp(`ar_${tp}_${k}`, ta[tp][k])}</td>`).join('')}</tr>`).join('')}
-        </tbody></table></div></div>
+        </tbody></table></div>
+        <h3 style="margin:16px 0 4px">Otros grupos</h3>
+        <p class="small muted" style="margin:0 0 8px">Cree grupos con su propio nombre y valor (p. ej. "Alumnos en práctica", "Personal de otra unidad"). Luego asígnelos a cada persona en su ficha del arranche. "Se suma en" indica en qué línea de aportes del balance queda.</p>
+        <div class="table-wrap"><table class="lines"><thead><tr><th>Nombre del grupo</th>${Object.keys(MARCAS).map(k => `<th>${k}</th>`).join('')}<th>Se suma en</th><th></th></tr></thead>
+          <tbody id="grupos" class="grupos-arr">${gruposArranche(t).map(g => grupoFila(g, edit)).join('')}</tbody></table></div>
+        ${edit ? '<button type="button" class="sm" id="addgrupo" style="margin-top:8px">➕ Agregar grupo</button>' : ''}
+      </div>
       <div class="card"><h2 style="margin-bottom:12px">Personal adicional por comida</h2>
         <div class="table-wrap"><table class="lines"><thead><tr><th></th><th>Desayuno</th><th>Almuerzo</th><th>Cena</th></tr></thead><tbody>
           <tr><td>Personal militar</td><td>${inp('m_desayuno', t.militar.desayuno)}</td><td>${inp('m_almuerzo', t.militar.almuerzo)}</td><td>${inp('m_cena', t.militar.cena)}</td></tr>
@@ -368,18 +374,44 @@ export function tarifasView(_p, el) {
       </div>
       ${edit ? '<div class="row end"><button class="primary lg">Guardar tarifas</button></div>' : ''}
     </form>`;
+  const enUso = id => q('coal_personal', p => p.estado !== 'eliminado' && p.tipo === id).length;
+  el.querySelector('#addgrupo')?.addEventListener('click', () => {
+    el.querySelector('#grupos').insertAdjacentHTML('beforeend', grupoFila({ id: '', nombre: '', C: ta.externo.C, M: ta.externo.M, A: ta.externo.A, cuenta: 'militares' }, edit));
+    el.querySelector('#grupos tr:last-child input')?.focus();
+  });
+  el.querySelector('#grupos').addEventListener('click', e => {
+    const b = e.target.closest('[data-quitar]'); if (!b) return;
+    const tr = b.closest('tr'); const id = tr.dataset.grupo; const n = id ? enUso(id) : 0;
+    if (n) return toast(`${n} persona(s) están en este grupo: cámbieles la categoría antes de quitarlo.`, true);
+    tr.remove();
+  });
   el.querySelector('#tf').onsubmit = e => {
     e.preventDefault();
     const f = e.target;
-    guardarTarifas({
+    const grupos = [...el.querySelectorAll('#grupos tr')].map(tr => {
+      const v = k => tr.querySelector(`[data-g="${k}"]`).value;
+      return { id: tr.dataset.grupo || '', nombre: v('nombre'), C: n0(v('C')), M: n0(v('M')), A: n0(v('A')), cuenta: v('cuenta') };
+    });
+    const ok = attempt(() => (guardarTarifas({
+      grupos,
       completo: n0(f.completo.value), medio: n0(f.medio.value),
       militar: { desayuno: n0(f.m_desayuno.value), almuerzo: n0(f.m_almuerzo.value), cena: n0(f.m_cena.value) },
       civil: { desayuno: n0(f.c_desayuno.value), almuerzo: n0(f.c_almuerzo.value), cena: n0(f.c_cena.value) },
       arranche: Object.fromEntries(Object.keys(TIPOS_PERSONAL).map(tp => [tp, Object.fromEntries(Object.keys(MARCAS).map(k => [k, n0(f[`ar_${tp}_${k}`].value)]))])),
       reglas: { navegando_cobra_completo: f.navegando_cobra_completo.checked, guardia_completo: f.guardia_completo.checked, puerto_fds_sin_servicio: f.puerto_fds_sin_servicio.checked, recepcion_guardia: f.recepcion_guardia.checked },
-    });
-    toast('Tarifas guardadas. Aplican a los cálculos desde ahora.');
+    }), true));
+    if (ok) { toast('Tarifas guardadas. Aplican a los cálculos desde ahora.'); tarifasView(_p, el); }
   };
+}
+
+function grupoFila(g, edit) {
+  const dis = edit ? '' : 'disabled';
+  const n = g.id ? q('coal_personal', p => p.estado !== 'eliminado' && p.tipo === g.id).length : 0;
+  return `<tr data-grupo="${esc(g.id)}">
+    <td><input data-g="nombre" value="${esc(g.nombre)}" placeholder="Nombre del grupo" ${dis}>${n ? `<div class="small muted">${n} persona(s)</div>` : ''}</td>
+    ${['C', 'M', 'A'].map(k => `<td><input type="number" min="0" data-g="${k}" value="${g[k] ?? 0}" ${dis}></td>`).join('')}
+    <td><select data-g="cuenta" ${dis}>${Object.entries(CUENTAS_APORTE).map(([k, l]) => `<option value="${k}" ${g.cuenta === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+    <td>${edit ? '<button type="button" class="ghost sm" data-quitar title="Quitar grupo">✕</button>' : ''}</td></tr>`;
 }
 
 // ============================ BALANCE COAL ============================
@@ -498,12 +530,12 @@ function parteHTML(f) {
     const g = {};
     const ta = tarifasArranche(t);
     a.detalle.forEach(x => { const k = x.persona.tipo + '|' + x.marca + '|' + x.valor; (g[k] ||= { n: 0, nombres: [] }); g[k].n++; g[k].nombres.push(nombrePersona(x.persona)); });
-    const ord = k => { const [tp, m, v] = k.split('|'); return Object.keys(TIPOS_PERSONAL).indexOf(tp) * 1e9 + Object.keys(MARCAS).indexOf(m) * 1e7 + +v; };
-    return Object.entries(g).sort((a, b) => ord(a[0]) - ord(b[0])).map(([k, x]) => { const [tp, m, v] = k.split('|'); const especial = +v !== ta[tp][m]; // tarifa propia: se nombra a quién corresponde
-      return row(`${TIPOS_PERSONAL[tp]} — ${MARCAS[m].toLowerCase()}${especial ? ` (${esc(x.nombres.join(', '))})` : ''}`, x.n, +v); }).join('');
+    const ord = k => { const [tp, m, v] = k.split('|'); return ordenTipo(tp, t) * 1e9 + Object.keys(MARCAS).indexOf(m) * 1e7 + +v; };
+    return Object.entries(g).sort((a, b) => ord(a[0]) - ord(b[0])).map(([k, x]) => { const [tp, m, v] = k.split('|'); const especial = +v !== (ta[tp] || ta.tripulacion)[m]; // tarifa propia: se nombra a quién corresponde
+      return row(`${esc(nombreTipo(tp, t))} — ${MARCAS[m].toLowerCase()}${especial ? ` (${esc(x.nombres.join(', '))})` : ''}`, x.n, +v); }).join('');
   };
   const anexo = arr ? `<h2>Anexo. Personal que arranchó</h2><table><thead><tr><th>Nombre</th><th>Categoría</th><th>Marca</th><th class="num">Valor</th></tr></thead><tbody>
-    ${arr.detalle.map(x => `<tr><td>${esc(nombrePersona(x.persona))}</td><td>${TIPOS_PERSONAL[x.persona.tipo]}</td><td>${MARCAS[x.marca]}</td><td class="num">${money(x.valor)}</td></tr>`).join('')}</tbody></table>` : '';
+    ${arr.detalle.map(x => `<tr><td>${esc(nombrePersona(x.persona))}</td><td>${esc(nombreTipo(x.persona.tipo, t))}</td><td>${MARCAS[x.marca]}</td><td class="num">${money(x.valor)}</td></tr>`).join('')}</tbody></table>` : '';
   return `
     <div class="doc-head"><h1>${esc(un.nombre)}</h1><b>PARTE DIARIO DE ALIMENTACIÓN — COAL</b><br>
       Fecha: ${fdate(f)} · ${new Date(f + 'T12:00').toLocaleDateString('es-CO', { weekday: 'long' }).toUpperCase()} · Situación: ${r.dia ? (sinServ ? 'SIN SERVICIO DE ALIMENTACIÓN' : navegando ? 'NAVEGANDO' : 'EN PUERTO') : 'SIN REGISTRO'}</div>

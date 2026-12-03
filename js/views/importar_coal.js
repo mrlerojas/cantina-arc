@@ -2,9 +2,12 @@
 // (personal y marcas diarias) y el inventario de víveres. Vista previa; nada se guarda hasta confirmar.
 import { q, addDays, todayStr } from '../store.js';
 import {
-  importarCoal as guardarImportacion, personalCoal, nombrePersona, claveNombre, tarifasArranche, stock, TIPOS_PERSONAL, MARCAS, ORIGENES,
+  importarCoal as guardarImportacion, personalCoal, nombrePersona, claveNombre, tarifasArranche, stock, tiposPersonal, nombreTipo as nombreTipoRaw, ordenTipo, MARCAS, ORIGENES,
 } from '../domain.js';
 import { esc, money, qty, fdate, toast, attempt, emptyRow, kpi } from '../ui.js';
+
+// Los nombres de grupo los escribe la unidad: se escapan al mostrarlos.
+const nombreTipo = t => esc(nombreTipoRaw(t));
 import { leerXlsx } from '../xlsx.js';
 import { interpretarPlanilla, interpretarInventarioCoal, esExcelCifrado } from '../coal_excel.js';
 
@@ -100,7 +103,7 @@ export function importarCoal(_p, el) {
       ${st.pla ? `<div class="card"><div class="card-head"><h3>Personal (${pers.length})</h3><span class="small muted">${esc(st.pla.periodo || st.pla.hoja)}</span></div>
         <div class="table-wrap"><table><thead><tr><th>En la planilla</th><th>Categoría</th><th>Modalidad</th><th class="num">Tarifas C / M / A</th><th class="num">Días</th><th>Qué hacer</th></tr></thead>
         <tbody>${pers.map(p => `<tr class="${p.accion === 'omitir' ? 'anulado' : ''}"><td>${esc(nombrePersona(p))} <span class="small muted">fila ${p.fila}${p.tipo === 'tripulacion' && !p.grado ? ' · sin grado' : ''}</span></td>
-          <td>${p.accion === 'nueva' ? `<select data-tipo="${p.i}">${Object.entries(TIPOS_PERSONAL).map(([k, l]) => `<option value="${k}" ${p.tipo === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : TIPOS_PERSONAL[p.hit && p.accion !== 'omitir' ? (existP.find(x => 'p:' + x.id === p.accion)?.tipo || p.tipo) : p.tipo]}</td>
+          <td>${p.accion === 'nueva' ? `<select data-tipo="${p.i}">${Object.entries(tiposPersonal()).map(([k, l]) => `<option value="${k}" ${p.tipo === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : nombreTipo(p.hit && p.accion !== 'omitir' ? (existP.find(x => 'p:' + x.id === p.accion)?.tipo || p.tipo) : p.tipo)}</td>
           <td>${esc(p.modalidad)}</td>
           <td class="num small">${Object.keys(MARCAS).map(k => { const v = p.tarifas[k]; const d = ta[p.tipo][k]; return v == null ? `<span class="muted">${money(d)}</span>` : v !== d ? `<b>${money(v)}</b>` : money(v); }).join(' / ')}</td>
           <td class="num">${p.dias}</td>

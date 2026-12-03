@@ -3,9 +3,12 @@
 import { q, can, currentUnit, todayStr, addDays } from '../store.js';
 import {
   personalCoal, guardarPersona, arrancheDia, marcarArranche, aportesArranche, cobroArranche, tarifasArranche, tarifaPersona,
-  nombrePersona, marcaModalidad, eliminarPersona, diasConMarca, llenarArranche, esFinDeSemana, MARCAS, TIPOS_PERSONAL, MODALIDADES,
+  nombrePersona, marcaModalidad, eliminarPersona, diasConMarca, llenarArranche, esFinDeSemana, MARCAS, tiposPersonal, nombreTipo as nombreTipoRaw, ordenTipo, cuentaComo, MODALIDADES,
 } from '../domain.js';
 import { esc, money, fdate, toast, attempt, modal, exportCSV, printDoc, emptyRow, kpi } from '../ui.js';
+
+// Los nombres de grupo los escribe la unidad: se escapan al mostrarlos.
+const nombreTipo = t => esc(nombreTipoRaw(t));
 
 const CICLO = ['', 'C', 'M', 'A'];
 const DIAS = ['Do', 'Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá'];
@@ -34,7 +37,7 @@ export function arranche(params, el) {
     const conMarca = new Set(cobro.map(c => c.persona.id));
     const pers = personalCoal({ todos: true }).filter(p => p.estado === 'activo' || conMarca.has(p.id));
     const total = cobro.reduce((s, c) => s + c.valor, 0);
-    const porTipo = {}; cobro.forEach(c => { porTipo[c.persona.tipo] = (porTipo[c.persona.tipo] || 0) + c.valor; });
+    const porCuenta = { tripulacion: 0, militares: 0, civiles: 0 }; cobro.forEach(c => { porCuenta[cuentaComo(c.persona.tipo)] += c.valor; });
 
     el.innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="row">
@@ -49,9 +52,9 @@ export function arranche(params, el) {
       </div></div>
       <div class="grid grid-4" style="margin-bottom:14px">
         ${kpi('Total arranche del periodo', money(total), `${cobro.length} personas con marcas`)}
-        ${kpi('Tripulación', money(porTipo.tripulacion || 0))}
-        ${kpi('Militares externos / aspirantes', money((porTipo.externo || 0) + (porTipo.aspirante || 0)))}
-        ${kpi('Civiles', money(porTipo.civil || 0))}
+        ${kpi('Tripulación', money(porCuenta.tripulacion))}
+        ${kpi('Militares', money(porCuenta.militares), 'Externos, aspirantes y grupos que se suman aquí')}
+        ${kpi('Civiles', money(porCuenta.civiles))}
       </div>
       ${!pers.length ? `<div class="card"><p>No hay personal en la lista de arranche.</p>
         <div class="row">${opera ? '<button class="primary" id="agregar0">➕ Agregar persona</button>' : ''}<a class="btn" href="#/coal/importar">📥 Importar desde la planilla de Excel</a></div></div>`
@@ -116,9 +119,9 @@ export function arranche(params, el) {
   function mesHTML(pers, dias, cobro) {
     const marcas = Object.fromEntries(dias.map(f => [f, arrancheDia(f)?.marcas || {}]));
     const porP = Object.fromEntries(cobro.map(c => [c.persona.id, c]));
-    const tipos = Object.keys(TIPOS_PERSONAL).filter(tp => pers.some(p => p.tipo === tp));
+    const tipos = Object.keys(tiposPersonal()).filter(tp => pers.some(p => p.tipo === tp));
     const cab = dias.map(f => { const d = new Date(f + 'T12:00'); const w = d.getDay(); return `<th class="arr-d ${w === 0 || w === 6 ? 'fds' : ''}" data-irdia="${f}" title="Ver el día ${fdate(f)}">${DIAS[w]}<br>${d.getDate()}</th>`; }).join('');
-    const filas = tipos.map(tp => `<tr class="arr-grupo"><td colspan="${dias.length + 5}">${TIPOS_PERSONAL[tp]}</td></tr>` + pers.filter(p => p.tipo === tp).map(p => {
+    const filas = tipos.map(tp => `<tr class="arr-grupo"><td colspan="${dias.length + 5}">${nombreTipo(tp)}</td></tr>` + pers.filter(p => p.tipo === tp).map(p => {
       const c = porP[p.id];
       return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}${opera && p.estado === 'activo' ? ` <button class="ghost sm arr-todo" data-llenar="${p.id}" title="Marcar todo el periodo">📅 todo el mes</button>` : ''}</div></td>
         ${dias.map(f => { const m = marcas[f][p.id] || ''; return `<td class="arr-c"><button data-cel="${p.id}|${f}" data-m="${m}" class="mk mk-${m || 'x'}">${m || '·'}</button></td>`; }).join('')}
@@ -139,7 +142,7 @@ export function arranche(params, el) {
     const marcas = arrancheDia(f)?.marcas || {};
     const a = aportesArranche(f);
     const ta = tarifasArranche();
-    const tipos = Object.keys(TIPOS_PERSONAL).filter(tp => pers.some(p => p.tipo === tp));
+    const tipos = Object.keys(tiposPersonal()).filter(tp => pers.some(p => p.tipo === tp));
     return `<div class="card">
       <div class="row" style="margin-bottom:10px">
         <button id="prev" class="icon-btn">‹</button><input type="date" id="fecha" value="${f}" style="width:auto"><button id="next" class="icon-btn">›</button>
@@ -151,7 +154,7 @@ export function arranche(params, el) {
       ${opera ? `<div class="row" style="margin-bottom:10px">
         <button id="llenar" class="primary sm">Llenar según modalidad</button><button id="copiar" class="sm">Copiar día anterior</button><button id="limpiar" class="sm ghost">Quitar marcas</button>
         <a class="btn sm" href="#/coal/dia?f=${f}">Registro diario →</a></div>` : ''}
-      ${tipos.map(tp => `<h3 style="margin:14px 0 6px">${TIPOS_PERSONAL[tp]}</h3><div class="arr-lista">
+      ${tipos.map(tp => `<h3 style="margin:14px 0 6px">${nombreTipo(tp)}</h3><div class="arr-lista">
         ${pers.filter(p => p.tipo === tp).map(p => { const m = marcas[p.id] || ''; return `<div class="arr-item ${m ? 'on' : ''}">
           <div><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}${m ? ' · ' + money(tarifaPersona(p, m, ta)) : ''}</div></div>
           <div class="seg">${Object.keys(MARCAS).map(k => `<button data-marca="${p.id}|${k}" class="${m === k ? 'on' : ''}" title="${MARCAS[k]}" ${opera ? '' : 'disabled'}>${k}</button>`).join('')}</div>
@@ -171,7 +174,7 @@ function listaPersonal(done) {
     m.querySelector('.modal-body').innerHTML = `
       ${opera ? '<div class="row" style="margin-bottom:10px"><button class="primary sm" id="nuevo">➕ Agregar persona</button></div>' : ''}
       <div class="table-wrap"><table><thead><tr><th>Nombre</th><th>Categoría</th><th>Modalidad</th><th class="num">C / M / A</th><th>Estado</th></tr></thead>
-      <tbody>${todos.map(p => `<tr class="${p.estado === 'activo' ? '' : 'anulado'}"><td><a href="#" data-ed="${p.id}">${esc(nombrePersona(p))}</a></td><td>${TIPOS_PERSONAL[p.tipo]}</td><td>${esc(p.modalidad)}</td>
+      <tbody>${todos.map(p => `<tr class="${p.estado === 'activo' ? '' : 'anulado'}"><td><a href="#" data-ed="${p.id}">${esc(nombrePersona(p))}</a></td><td>${nombreTipo(p.tipo)}</td><td>${esc(p.modalidad)}</td>
         <td class="num small">${Object.keys(MARCAS).map(k => money(tarifaPersona(p, k, ta)) + (p.tarifas?.[k] != null ? '*' : '')).join(' / ')}</td><td>${p.estado === 'activo' ? 'Activo' : 'Retirado'}</td></tr>`).join('') || emptyRow(5)}</tbody></table></div>
       <p class="small muted">* tarifa propia de la persona. Las demás salen de <a href="#/coal/tarifas">Tarifas y reglas</a>. Retire a quien ya no arranche: sus días anteriores se conservan.</p>`;
     m.querySelector('#nuevo')?.addEventListener('click', () => personaForm(null, () => { pintar(m); done(); }));
@@ -188,7 +191,7 @@ function personaForm(p, done) {
     body: `<form id="pf" class="stack"><div class="form-grid">
       <label class="field"><span>Grado</span><input name="grado" value="${esc(p?.grado || '')}" ${dis}></label>
       <label class="field"><span>Apellidos y nombres</span><input name="nombre" value="${esc(p?.nombre || '')}" required ${dis}></label>
-      <label class="field"><span>Categoría</span><select name="tipo" ${dis}>${Object.entries(TIPOS_PERSONAL).map(([k, l]) => `<option value="${k}" ${p?.tipo === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field"><span>Categoría</span><select name="tipo" ${dis}>${Object.entries(tiposPersonal()).map(([k, l]) => `<option value="${k}" ${p?.tipo === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field"><span>Modalidad</span><select name="modalidad" ${dis}>${[...new Set([...MODALIDADES, p?.modalidad].filter(Boolean))].map(m => `<option ${p?.modalidad === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
       ${Object.entries(MARCAS).map(([k, l]) => `<label class="field"><span>Tarifa propia ${l.toLowerCase()} (${k})</span><input type="number" min="0" name="t_${k}" value="${p?.tarifas?.[k] ?? ''}" placeholder="La de su categoría" ${dis}></label>`).join('')}
       <label class="field"><span>Estado</span><select name="estado" ${dis}><option value="activo">Activo</option><option value="retirado" ${p?.estado === 'retirado' ? 'selected' : ''}>Retirado (ya no arrancha)</option></select></label>
@@ -256,9 +259,9 @@ function llenarModal(personaId, done) {
 
 // ---------------- Cobro por persona ----------------
 function cobroModal(cobro, total) {
-  const filas = [...cobro].sort((a, b) => Object.keys(TIPOS_PERSONAL).indexOf(a.persona.tipo) - Object.keys(TIPOS_PERSONAL).indexOf(b.persona.tipo) || (a.persona.orden ?? 9999) - (b.persona.orden ?? 9999));
+  const filas = [...cobro].sort((a, b) => ordenTipo(a.persona.tipo) - ordenTipo(b.persona.tipo) || (a.persona.orden ?? 9999) - (b.persona.orden ?? 9999));
   const tabla = `<table><thead><tr><th>Nombre</th><th>Categoría</th><th class="num">C</th><th class="num">M</th><th class="num">A</th><th class="num">Valor</th></tr></thead><tbody>
-    ${filas.map(c => `<tr><td>${esc(nombrePersona(c.persona))}</td><td>${TIPOS_PERSONAL[c.persona.tipo]}</td><td class="num">${c.C}</td><td class="num">${c.M}</td><td class="num">${c.A}</td><td class="num">${money(c.valor)}</td></tr>`).join('') || emptyRow(6)}
+    ${filas.map(c => `<tr><td>${esc(nombrePersona(c.persona))}</td><td>${nombreTipo(c.persona.tipo)}</td><td class="num">${c.C}</td><td class="num">${c.M}</td><td class="num">${c.A}</td><td class="num">${money(c.valor)}</td></tr>`).join('') || emptyRow(6)}
     <tr class="total"><td colspan="5">Total</td><td class="num">${money(total)}</td></tr></tbody></table>`;
   modal({
     title: `Cobro por persona · ${fdate(st.d1)} a ${fdate(st.d2)}`, wide: true,
@@ -266,7 +269,7 @@ function cobroModal(cobro, total) {
     foot: '<button id="csv">Exportar Excel</button><button class="primary" id="pdf">Imprimir / PDF</button>',
     onMount: m => {
       m.querySelector('#csv').onclick = () => exportCSV(`cobro_arranche_${st.d1}_${st.d2}`, [['Grado', 'Nombre', 'Categoría', 'Completo', 'Medio', 'Una comida', 'Valor'],
-        ...filas.map(c => [c.persona.grado || '', c.persona.nombre, TIPOS_PERSONAL[c.persona.tipo], c.C, c.M, c.A, c.valor]), ['', 'TOTAL', '', '', '', '', total]]);
+        ...filas.map(c => [c.persona.grado || '', c.persona.nombre, nombreTipoRaw(c.persona.tipo), c.C, c.M, c.A, c.valor]), ['', 'TOTAL', '', '', '', '', total]]);
       m.querySelector('#pdf').onclick = () => printDoc(`<div class="doc-head"><h1>${esc(currentUnit().nombre)}</h1><b>CONTROL DE ARRANCHE — COBRO POR PERSONA</b><br>Periodo: ${fdate(st.d1)} al ${fdate(st.d2)}</div>${tabla}
         <div class="firmas"><div>Elaboró<br>Logístico COAL</div><div>Revisó<br>Segundo Comandante</div><div>Aprobó<br>Comandante</div></div>`);
     },
