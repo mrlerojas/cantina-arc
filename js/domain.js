@@ -671,9 +671,25 @@ export function tarifas() {
 
 export function guardarTarifas(t) {
   exigir('coal.operar', 'coal');
+  if (t.grupos) {
+    const vistos = new Set(Object.values(TIPOS_PERSONAL).map(claveNombre));
+    t.grupos = t.grupos.map(g => {
+      const nombre = unEspacio(g.nombre);
+      if (!nombre) throw new Error('Cada grupo necesita un nombre.');
+      if (vistos.has(claveNombre(nombre))) throw new Error(`Ya hay una categoría o grupo llamado "${nombre}".`);
+      vistos.add(claveNombre(nombre));
+      for (const k of ['C', 'M', 'A']) if (!(+g[k] >= 0)) throw new Error(`Revise las tarifas del grupo ${nombre}.`);
+      return { id: g.id || 'g_' + Math.random().toString(36).slice(2, 10), nombre, C: r0(g.C), M: r0(g.M), A: r0(g.A), cuenta: CUENTAS_APORTE[g.cuenta] ? g.cuenta : 'militares' };
+    });
+    const quitados = gruposArranche().filter(g => !t.grupos.some(x => x.id === g.id));
+    for (const g of quitados) {
+      const n = q('coal_personal', p => p.estado !== 'eliminado' && p.tipo === g.id).length;
+      if (n) throw new Error(`No se puede quitar el grupo ${g.nombre}: ${n} persona(s) lo tienen. Cámbieles la categoría primero.`);
+    }
+  }
   const cur = q('coal_tarifas')[0];
   if (cur) update('coal_tarifas', cur.id, t); else insert('coal_tarifas', { ...t, id: `${currentUnit().id}:tarifas` });
-  audit('Cambio de tarifas COAL', 'coal_tarifas', cur?.id || '', JSON.stringify({ completo: t.completo, medio: t.medio, militar: t.militar, civil: t.civil }));
+  audit('Cambio de tarifas COAL', 'coal_tarifas', cur?.id || '', JSON.stringify({ completo: t.completo, medio: t.medio, militar: t.militar, civil: t.civil, arranche: t.arranche, grupos: t.grupos }));
 }
 
 export const diaCoal = fecha => q('coal_dias', d => d.fecha === fecha && d.estado === 'activo')[0] || null;
@@ -740,14 +756,33 @@ export const ARRANCHE_DEFAULT = {
   aspirante: { C: 25000, M: 25000, A: 7000 },
   civil: { C: 25000, M: 15000, A: 7000 },
 };
+// Grupos creados por la unidad en Tarifas y reglas: { id, nombre, C, M, A, cuenta }.
+// "cuenta" dice en qué línea de aportes se suman: tripulacion, militares o civiles.
+export const CUENTAS_APORTE = { tripulacion: 'Tripulación', militares: 'Militares', civiles: 'Civiles' };
+export const gruposArranche = (t = tarifas()) => (t.grupos || []).filter(g => g && g.id && g.nombre);
+// Categorías de personal: las fijas más los grupos de la unidad.
+export function tiposPersonal(t = tarifas()) {
+  return { ...TIPOS_PERSONAL, ...Object.fromEntries(gruposArranche(t).map(g => [g.id, g.nombre])) };
+}
+export const nombreTipo = (tipo, t) => tiposPersonal(t)[tipo] || 'Sin categoría';
+export function cuentaComo(tipo, t = tarifas()) {
+  if (tipo === 'tripulacion') return 'tripulacion';
+  if (tipo === 'civil') return 'civiles';
+  const g = gruposArranche(t).find(x => x.id === tipo);
+  return g ? (CUENTAS_APORTE[g.cuenta] ? g.cuenta : 'militares') : 'militares';
+}
 export function tarifasArranche(t = tarifas()) {
   const a = t.arranche || {};
-  return Object.fromEntries(Object.keys(ARRANCHE_DEFAULT).map(k => [k, { ...ARRANCHE_DEFAULT[k], ...(a[k] || {}) }]));
+  return {
+    ...Object.fromEntries(Object.keys(ARRANCHE_DEFAULT).map(k => [k, { ...ARRANCHE_DEFAULT[k], ...(a[k] || {}) }])),
+    ...Object.fromEntries(gruposArranche(t).map(g => [g.id, { C: +g.C || 0, M: +g.M || 0, A: +g.A || 0 }])),
+  };
 }
 export const nombrePersona = p => [p?.grado, p?.nombre].filter(Boolean).join(' ');
+export const ordenTipo = (tipo, t) => { const i = Object.keys(tiposPersonal(t)).indexOf(tipo); return i < 0 ? 999 : i; };
 export function personalCoal({ todos = false } = {}) {
   return q('coal_personal', p => todos ? p.estado !== 'eliminado' : p.estado === 'activo')
-    .sort((a, b) => (Object.keys(TIPOS_PERSONAL).indexOf(a.tipo) - Object.keys(TIPOS_PERSONAL).indexOf(b.tipo)) || ((a.orden ?? 9999) - (b.orden ?? 9999)) || a.nombre.localeCompare(b.nombre));
+    .sort((a, b) => (ordenTipo(a.tipo) - ordenTipo(b.tipo)) || ((a.orden ?? 9999) - (b.orden ?? 9999)) || a.nombre.localeCompare(b.nombre));
 }
 export function tarifaPersona(p, marca, ta = tarifasArranche()) {
   const propia = p?.tarifas?.[marca];
@@ -760,7 +795,7 @@ export function guardarPersona(data) {
   exigir('coal.operar', 'coal');
   const nombre = unEspacio(data.nombre).toUpperCase();
   if (!nombre) throw new Error('Indique el nombre.');
-  if (!TIPOS_PERSONAL[data.tipo]) throw new Error('Indique el tipo de personal.');
+  if (!tiposPersonal()[data.tipo]) throw new Error('Indique la categoría del personal.');
   const dup = q('coal_personal', p => p.estado !== 'eliminado' && p.id !== data.id && claveNombre(nombrePersona(p)) === claveNombre([data.grado, nombre].filter(Boolean).join(' ')))[0];
   if (dup) throw new Error(`${nombrePersona(dup)} ya está en la lista.`);
   const tar = {};
@@ -770,7 +805,7 @@ export function guardarPersona(data) {
   }
   const row = { grado: unEspacio(data.grado).toUpperCase(), nombre, tipo: data.tipo, modalidad: (data.modalidad || 'COMPLETO').toUpperCase(), tarifas: tar, estado: data.estado || 'activo', orden: data.orden ?? null };
   const r = data.id ? update('coal_personal', data.id, row) : insert('coal_personal', row);
-  audit(data.id ? 'Modificación personal arranche' : 'Personal agregado al arranche', 'coal_personal', r.id, `${nombrePersona(r)} — ${TIPOS_PERSONAL[r.tipo]} (${r.modalidad})`);
+  audit(data.id ? 'Modificación personal arranche' : 'Personal agregado al arranche', 'coal_personal', r.id, `${nombrePersona(r)} — ${nombreTipo(r.tipo)} (${r.modalidad})`);
   return r;
 }
 
@@ -848,7 +883,7 @@ export function aportesArranche(fecha, t = tarifas()) {
     const p = get('coal_personal', pid); const m = a.marcas[pid];
     if (!p || !MARCAS[m]) continue;
     const v = tarifaPersona(p, m, ta);
-    if (p.tipo === 'tripulacion') z.tripulacion += v; else if (p.tipo === 'civil') z.civiles += v; else z.militares += v;
+    z[cuentaComo(p.tipo, t)] += v;
     z.conteo[m]++; z.personas++;
     z.detalle.push({ persona: p, marca: m, valor: v });
   }
@@ -890,7 +925,7 @@ export function importarCoal({ personas = [], marcasDesde = null, marcasHasta = 
       return { ...p, dest };
     }
     if (!unEspacio(p.nombre)) throw new Error('Hay una persona sin nombre en el archivo.');
-    if (!TIPOS_PERSONAL[p.tipo]) throw new Error(`Categoría inválida para ${p.nombre}.`);
+    if (!tiposPersonal()[p.tipo]) throw new Error(`Categoría inválida para ${p.nombre}.`);
     const k = claveNombre(nombrePersona(p));
     if (yaNombres.has(k)) throw new Error(`${nombrePersona(p)} ya está en la lista: elija cargarle las marcas a esa persona.`);
     yaNombres.add(k);
@@ -927,7 +962,7 @@ export function importarCoal({ personas = [], marcasDesde = null, marcasHasta = 
   planP.forEach((p, i) => {
     if (p.dest) { idDe[i] = p.dest.id; res.personasExistentes++; return; }
     const tar = {};
-    for (const k of Object.keys(MARCAS)) if (p.tarifas?.[k] != null && +p.tarifas[k] !== ta[p.tipo][k]) tar[k] = r0(p.tarifas[k]);
+    for (const k of Object.keys(MARCAS)) if (p.tarifas?.[k] != null && +p.tarifas[k] !== (ta[p.tipo] || ta.tripulacion)[k]) tar[k] = r0(p.tarifas[k]);
     const r = guardarPersona({ grado: p.grado, nombre: p.nombre, tipo: p.tipo, modalidad: p.modalidad, tarifas: tar, orden: p.orden ?? i });
     idDe[i] = r.id; res.personasNuevas++;
   });
