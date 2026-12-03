@@ -780,8 +780,9 @@ export function tarifasArranche(t = tarifas()) {
 }
 export const nombrePersona = p => [p?.grado, p?.nombre].filter(Boolean).join(' ');
 export const ordenTipo = (tipo, t) => { const i = Object.keys(tiposPersonal(t)).indexOf(tipo); return i < 0 ? 999 : i; };
-export function personalCoal({ todos = false } = {}) {
-  return q('coal_personal', p => todos ? p.estado !== 'eliminado' : p.estado === 'activo')
+// todos: también los retirados. eliminados: también los eliminados (para mostrar sus días anteriores).
+export function personalCoal({ todos = false, eliminados = false } = {}) {
+  return q('coal_personal', p => eliminados ? true : todos ? p.estado !== 'eliminado' : p.estado === 'activo')
     .sort((a, b) => (ordenTipo(a.tipo) - ordenTipo(b.tipo)) || ((a.orden ?? 9999) - (b.orden ?? 9999)) || a.nombre.localeCompare(b.nombre));
 }
 export function tarifaPersona(p, marca, ta = tarifasArranche()) {
@@ -827,22 +828,24 @@ export function marcarArranche(fecha, cambios) {
   return row;
 }
 
-// Eliminar a alguien de la lista (p. ej. un registro que no es una persona). Sus marcas se quitan
-// de todos los días, así que también deja de cobrársele. Para quien solo dejó de arranchar: retirarlo.
+// Eliminar a alguien de la lista. Sus días anteriores se conservan (siguen en el cobro, los partes y el
+// balance de esos periodos); solo se le quitan las marcas de fechas posteriores a hoy, que aún no ocurrieron.
 export function eliminarPersona(id) {
   exigir('coal.operar', 'coal');
   const p = get('coal_personal', id);
   if (!p || p.estado === 'eliminado') throw new Error('Persona no encontrada.');
-  let dias = 0;
-  q('coal_arranche', a => a.estado === 'activo' && a.marcas && id in a.marcas).forEach(a => {
+  const hoy = todayStr();
+  let futuros = 0;
+  q('coal_arranche', a => a.estado === 'activo' && a.fecha > hoy && a.marcas && id in a.marcas).forEach(a => {
     const marcas = { ...a.marcas }; delete marcas[id];
-    update('coal_arranche', a.id, { marcas }); dias++;
+    update('coal_arranche', a.id, { marcas }); futuros++;
   });
   update('coal_personal', id, { estado: 'eliminado' });
-  audit('Persona eliminada del arranche', 'coal_personal', id, `${nombrePersona(p)}${dias ? ` — se quitaron sus marcas de ${dias} día(s)` : ''}`);
-  return dias;
+  audit('Persona eliminada del arranche', 'coal_personal', id,
+    `${nombrePersona(p)} — se conservan ${diasConMarca(id)} día(s) anteriores${futuros ? `; se quitaron ${futuros} marca(s) de días futuros` : ''}`);
+  return futuros;
 }
-export const diasConMarca = id => q('coal_arranche', a => a.estado === 'activo' && a.marcas && id in a.marcas).length;
+export const diasConMarca = (id, { futuros = false } = {}) => q('coal_arranche', a => a.estado === 'activo' && a.marcas && id in a.marcas && (!futuros || a.fecha > todayStr())).length;
 
 // Marcar varios días de una vez.
 // marca: 'modalidad' (C para COMPLETO, M para MEDIO; los demás se saltan), 'C', 'M', 'A' o '' (borrar).
