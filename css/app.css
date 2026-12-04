@@ -368,3 +368,10 @@ tr.clickable:hover td { background: #f8f9fb; }
 .grupos-arr input[data-g=nombre] { min-width: 170px; }
 .grupos-arr input[type=number] { min-width: 92px; }
 .grupos-arr select { min-width: 110px; }
+/* Selector de producto con búsqueda (editor de líneas) */
+td.combo { min-width: 220px; }
+td.combo input { width: 100%; }
+.combo-lista { position: fixed; z-index: 1000; overflow-y: auto; background: var(--card, #fff); border: 1px solid var(--line, #d0d7e2); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.combo-op { padding: 9px 12px; cursor: pointer; font-size: 14px; }
+.combo-op.on, .combo-op:hover { background: var(--navy-soft, #e8eef7); }
+.combo-vacio { padding: 9px 12px; color: var(--muted, #888); font-size: 14px; }
