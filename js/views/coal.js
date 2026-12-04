@@ -1,6 +1,6 @@
 import { q, get, can, currentUnit, todayStr, addDays, userName } from '../store.js';
 import {
-  tarifas, guardarTarifas, tarifasArranche, gruposArranche, CUENTAS_APORTE, nombreTipo, ordenTipo, aportesArranche, TIPOS_PERSONAL, MARCAS, nombrePersona, diaCoal, guardarDia, aportesDia, personasDia, esFinDeSemana, recetasActivas, guardarReceta,
+  tarifas, guardarTarifas, tarifasArranche, gruposArranche, CUENTAS_APORTE, nombreTipo, ordenTipo, aportesArranche, TIPOS_PERSONAL, MARCAS, nombrePersona, diaCoal, guardarDia, aportesDia, personasDia, esFinDeSemana, recetasActivas, guardarReceta, eliminarReceta, usosReceta,
   costoReceta, guardarMenu, registrarConsumo, anularConsumo, registrarOperacional, anularOperacional, resumenCoalDia,
   balanceCoal, stock, costoPromedio, productosModulo, valorInventario, COMIDAS, ORIGENES, r3, tipoCorteNombre,
 } from '../domain.js';
@@ -238,8 +238,17 @@ function recetaDetalle(r, done) {
       <table><thead><tr><th>Versión</th><th>Creada</th><th>Por</th><th>Ingredientes</th><th>Estado</th></tr></thead>
       <tbody>${versiones.map(v => `<tr><td>v${v.version}</td><td>${fdt(v.creado_en)}</td><td class="small">${esc(userName(v.creado_por))}</td>
         <td class="small">${esc(v.items.map(i => `${get('productos', i.producto_id)?.nombre} ${qty(i.cantidad)}`).join(', '))}</td><td>${estadoBadge(v.estado)}</td></tr>`).join('')}</tbody></table>`,
-    foot: can('coal.operar') ? '<button data-close>Cerrar</button><button class="primary" id="ed">Editar (crear versión nueva)</button>' : '',
-    onMount: (m, api) => m.querySelector('#ed')?.addEventListener('click', () => { api.close(); recetaForm(r, done); }),
+    foot: can('coal.operar') ? '<button class="danger" id="del">🗑 Eliminar receta</button><span class="spacer"></span><button data-close>Cerrar</button><button class="primary" id="ed">Editar (crear versión nueva)</button>' : '',
+    onMount: (m, api) => {
+      m.querySelector('#ed')?.addEventListener('click', () => { api.close(); recetaForm(r, done); });
+      m.querySelector('#del')?.addEventListener('click', () => {
+        const n = usosReceta(r);
+        const msg = `¿Eliminar la receta "${r.nombre}"?\n\nSale de la lista de recetas y ya no se podrá elegir en los menús.` +
+          (n ? `\nSe usó en ${n} menú(s): esos días conservan la receta y sus consumos, y los balances no cambian.` : '');
+        if (!confirm(msg)) return;
+        if (attempt(() => (eliminarReceta(r.id), true))) { api.close(); toast('Receta eliminada.'); done(); }
+      });
+    },
   });
 }
 
