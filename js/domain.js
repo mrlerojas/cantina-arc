@@ -1024,6 +1024,19 @@ export function guardarReceta({ id, nombre, porciones, comida, items }) {
   return r;
 }
 
+// Quita una receta de la lista (todas sus versiones). No se borra: los menús y consumos de días
+// anteriores que la usaron la siguen mostrando y los balances no cambian.
+export function eliminarReceta(id) {
+  exigir('coal.operar', 'coal');
+  const r = get('recetas', id);
+  if (!r || r.estado === 'eliminado') throw new Error('Receta no encontrada.');
+  const versiones = q('recetas', x => x.grupo_id === r.grupo_id && x.estado === 'activo');
+  versiones.forEach(v => update('recetas', v.id, { estado: 'eliminado' }));
+  if (r.estado === 'activo' && !versiones.some(v => v.id === r.id)) update('recetas', r.id, { estado: 'eliminado' });
+  audit('Receta eliminada', 'recetas', r.id, `${r.nombre} v${r.version}`);
+}
+export const usosReceta = r => { const ids = new Set(q('recetas', x => x.grupo_id === r.grupo_id).map(x => x.id)); return q('menus', m => m.estado === 'activo' && ids.has(m.receta_id)).length; };
+
 export function costoReceta(r) {
   return r.items.reduce((s, i) => s + i.cantidad * costoPromedio(i.producto_id, 'convencional'), 0);
 }

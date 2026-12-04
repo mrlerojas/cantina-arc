@@ -246,6 +246,7 @@ export function estadoBadge(e) {
   if (e === 'activo') return '<span class="badge ok">Activo</span>';
   if (e === 'anulado') return '<span class="badge bad">Anulado</span>';
   if (e === 'historico') return '<span class="badge">Histórico</span>';
+  if (e === 'eliminado') return '<span class="badge bad">Eliminado</span>';
   return `<span class="badge">${esc(e)}</span>`;
 }
 
