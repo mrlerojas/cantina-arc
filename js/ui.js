@@ -144,8 +144,10 @@ export function bindRange(root, st, rerender) {
 // cols: { precio: 'Precio unitario', origen: true, stock: 'convencional' }
 export function lineEditor(container, { productos, rows = [], cols = {}, onChange }) {
   const state = rows.length ? rows.map(r => ({ ...r })) : [{ producto_id: '', cantidad: '', precio: '', origen: 'convencional' }];
-  const opts = sel => `<option value="">Seleccione…</option>` + productos.map(p =>
-    `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.nombre)} (${esc(p.unidad_medida)})</option>`).join('');
+  // Selector de producto con búsqueda: se escribe parte del nombre (sin importar tildes ni el orden de las palabras).
+  const etiqueta = p => p ? `${p.nombre} (${p.unidad_medida})` : '';
+  const porId = id => productos.find(p => p.id === id);
+  const norm = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const render = () => {
     container.innerHTML = `
       <div class="table-wrap"><table class="lines">
@@ -158,7 +160,7 @@ export function lineEditor(container, { productos, rows = [], cols = {}, onChang
           <th></th></tr></thead>
         <tbody>${state.map((r, i) => `
           <tr data-i="${i}">
-            <td><select data-k="producto_id">${opts(r.producto_id)}</select></td>
+            <td class="combo"><input data-buscar autocomplete="off" placeholder="Escriba para buscar…" value="${esc(etiqueta(porId(r.producto_id)))}"></td>
             <td><input type="number" step="any" min="0" inputmode="decimal" data-k="cantidad" value="${r.cantidad}"></td>
             ${cols.precio ? `<td><input type="number" step="any" min="0" inputmode="decimal" data-k="precio" value="${r.precio}"></td>` : ''}
             ${cols.recepcion ? `<td><input type="number" step="any" min="0" inputmode="decimal" data-k="recibida" value="${r.recibida ?? ''}" placeholder="= facturada"></td>
@@ -177,22 +179,34 @@ export function lineEditor(container, { productos, rows = [], cols = {}, onChang
     container.querySelectorAll('tr[data-i]').forEach(tr => {
       const i = +tr.dataset.i;
       tr.querySelector('[data-del]').onclick = () => { state.splice(i, 1); if (!state.length) state.push({ producto_id: '', cantidad: '', precio: '', origen: 'convencional' }); render(); };
+      const refrescar = () => {
+        const sub = tr.querySelector('[data-sub]');
+        if (sub) sub.textContent = money((+state[i].cantidad || 0) * (+state[i].precio || 0));
+        const inf = tr.querySelector('[data-info]');
+        if (inf) inf.textContent = state[i].producto_id ? cols.info(state[i]) : '';
+        const t = container.querySelector('[data-total]');
+        if (t) t.textContent = money(total());
+        onChange && onChange(state);
+      };
+      const elegir = id => {
+        state[i].producto_id = id;
+        if (id && cols.defaultPrecio && !state[i].precio) {
+          state[i].precio = cols.defaultPrecio(id) || '';
+          const pi = tr.querySelector('[data-k=precio]'); if (pi) pi.value = state[i].precio;
+        }
+        refrescar();
+      };
       tr.querySelectorAll('[data-k]').forEach(inp => {
         const ev = inp.tagName === 'SELECT' ? 'change' : 'input';
-        inp.addEventListener(ev, () => {
-          state[i][inp.dataset.k] = inp.value;
-          if (inp.dataset.k === 'producto_id' && cols.defaultPrecio && !state[i].precio) {
-            state[i].precio = cols.defaultPrecio(inp.value) || '';
-            const pi = tr.querySelector('[data-k=precio]'); if (pi) pi.value = state[i].precio;
-          }
-          const sub = tr.querySelector('[data-sub]');
-          if (sub) sub.textContent = money((+state[i].cantidad || 0) * (+state[i].precio || 0));
-          const inf = tr.querySelector('[data-info]');
-          if (inf) inf.textContent = state[i].producto_id ? cols.info(state[i]) : '';
-          const t = container.querySelector('[data-total]');
-          if (t) t.textContent = money(total());
-          onChange && onChange(state);
-        });
+        inp.addEventListener(ev, () => { state[i][inp.dataset.k] = inp.value; refrescar(); });
+      });
+      buscador(tr.querySelector('[data-buscar]'), {
+        opciones: texto => {
+          const pal = norm(texto).split(/\s+/).filter(Boolean);
+          return productos.filter(p => { const n = norm(etiqueta(p)); return pal.every(w => n.includes(w)); }).slice(0, 40);
+        },
+        etiqueta, actual: () => porId(state[i].producto_id),
+        alElegir: p => { elegir(p ? p.id : ''); if (p) tr.querySelector('[data-k=cantidad]')?.focus(); },
       });
     });
   };
@@ -213,6 +227,65 @@ export function lineEditor(container, { productos, rows = [], cols = {}, onChang
     tr?.querySelector('[data-k=cantidad]')?.focus();
   };
   return { get: () => state.filter(r => r.producto_id), total, agregar, set: rows => { state.splice(0, state.length, ...rows); render(); onChange && onChange(state); } };
+}
+
+// Lista desplegable que filtra mientras se escribe. Se dibuja fija en pantalla para que
+// no la recorte la tabla con desplazamiento ni la ventana modal.
+function buscador(inp, { opciones, etiqueta, actual, alElegir }) {
+  let lista = null, items = [], activo = 0;
+  const cerrar = () => { lista?.remove(); lista = null; window.removeEventListener('scroll', reubicar, true); };
+  const reubicar = e => {
+    if (!lista) return;
+    if (e && lista.contains(e.target)) return;
+    const r = inp.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > innerHeight) return cerrar();
+    const abajo = innerHeight - r.bottom, alto = Math.min(260, Math.max(abajo, r.top) - 12);
+    Object.assign(lista.style, { left: r.left + 'px', width: Math.max(r.width, 240) + 'px', maxHeight: alto + 'px' });
+    if (abajo >= Math.min(260, r.top)) { lista.style.top = r.bottom + 2 + 'px'; lista.style.bottom = ''; }
+    else { lista.style.bottom = innerHeight - r.top + 2 + 'px'; lista.style.top = ''; }
+  };
+  const pintar = () => {
+    lista.innerHTML = items.length
+      ? items.map((p, k) => `<div class="combo-op ${k === activo ? 'on' : ''}" data-k="${k}">${esc(etiqueta(p))}</div>`).join('')
+      : '<div class="combo-vacio">Sin coincidencias</div>';
+    lista.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  };
+  const abrir = () => {
+    const texto = inp.value === etiqueta(actual()) ? '' : inp.value;
+    items = opciones(texto); activo = 0;
+    if (!lista) {
+      lista = document.createElement('div'); lista.className = 'combo-lista';
+      lista.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        const op = e.target.closest('[data-k]'); if (!op) return;
+        const p = items[+op.dataset.k]; inp.value = etiqueta(p); cerrar(); alElegir(p);
+      });
+      document.body.appendChild(lista);
+      window.addEventListener('scroll', reubicar, true);
+    }
+    pintar(); reubicar();
+  };
+  inp.addEventListener('focus', () => { inp.select(); abrir(); });
+  inp.addEventListener('input', abrir);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!lista) return abrir();
+      activo = (activo + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % Math.max(items.length, 1); pintar();
+    } else if (e.key === 'Enter') {
+      if (!lista) return; e.preventDefault();
+      const p = items[activo]; if (!p) return;
+      inp.value = etiqueta(p); cerrar(); alElegir(p);
+    } else if (e.key === 'Escape' && lista) { e.stopPropagation(); inp.value = etiqueta(actual()); cerrar(); }
+  });
+  inp.addEventListener('blur', () => {
+    cerrar();
+    if (!inp.value.trim()) { if (actual()) alElegir(null); return; }
+    // Si escribió y no eligió: si hay una sola coincidencia se toma; si no, vuelve al producto anterior.
+    if (inp.value !== etiqueta(actual())) {
+      const r = opciones(inp.value);
+      if (r.length === 1) { inp.value = etiqueta(r[0]); alElegir(r[0]); } else inp.value = etiqueta(actual());
+    }
+  });
 }
 
 // Redimensiona una foto a JPEG de 320px para no llenar el almacenamiento local.
