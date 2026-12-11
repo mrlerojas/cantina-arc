@@ -31,13 +31,13 @@ export function usuarios(_p, el) {
         </table></div>
       </div>
       <div class="card"><h3 style="margin-bottom:8px">Matriz de roles</h3><div class="table-wrap"><table>
-        <thead><tr><th>Rol</th><th>CANTINA</th><th>COAL</th><th>Balances</th><th>Anular</th><th>Auditoría</th><th>Usuarios</th></tr></thead>
+        <thead><tr><th>Rol</th><th>CANTINA</th><th>COAL</th><th>Balances</th><th>Anular</th><th>Auditoría</th><th>Eliminar productos en 0</th><th>Usuarios</th></tr></thead>
         <tbody>
-          <tr><td>Administrador / Comandante</td><td>Operar</td><td>Operar</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
-          <tr><td>Supervisor / Segundo Comandante</td><td>Consultar</td><td>Consultar</td><td>✔</td><td>Configurable</td><td>✔</td><td>—</td></tr>
-          <tr><td>Operador CANTINA</td><td>Operar</td><td>—</td><td>Configurable</td><td>Configurable</td><td>Configurable</td><td>—</td></tr>
-          <tr><td>Operador COAL</td><td>—</td><td>Operar</td><td>Configurable</td><td>Configurable</td><td>Configurable</td><td>—</td></tr>
-          <tr><td>Guardia (cuenta compartida)</td><td>—</td><td>Solo libro de ingreso</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+          <tr><td>Administrador / Comandante</td><td>Operar</td><td>Operar</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td><td>✔</td></tr>
+          <tr><td>Supervisor / Segundo Comandante</td><td>Consultar</td><td>Consultar</td><td>✔</td><td>Configurable</td><td>✔</td><td>✔</td><td>—</td></tr>
+          <tr><td>Operador CANTINA</td><td>Operar</td><td>—</td><td>Configurable</td><td>Configurable</td><td>Configurable</td><td>—</td><td>—</td></tr>
+          <tr><td>Operador COAL</td><td>—</td><td>Operar</td><td>Configurable</td><td>Configurable</td><td>Configurable</td><td>—</td><td>—</td></tr>
+          <tr><td>Guardia (cuenta compartida)</td><td>—</td><td>Solo libro de ingreso</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
         </tbody></table></div></div>`;
     el.querySelector('#nuevo').onclick = () => userForm(null, render);
     el.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => userForm(db.usuarios.find(u => u.id === tr.dataset.id), render));

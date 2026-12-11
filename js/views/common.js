@@ -5,7 +5,7 @@ import * as cloud from '../cloud.js';
 import { LECTURA_FACTURAS } from '../config.js';
 import {
   precioVigente, historialPrecios, setPrecio, stock, costoPromedio, kardex, crearProducto, ajusteInventario,
-  registrarCompra, anularCompra, registrarGasto, anularGasto, comparativoProveedores, productosModulo, validarProducto, validarViver, convertirUnidadViver, UNIDADES_COAL, unidadCoal, factorUnidad,
+  registrarCompra, anularCompra, registrarGasto, anularGasto, comparativoProveedores, productosModulo, validarProducto, validarViver, convertirUnidadViver, UNIDADES_COAL, unidadCoal, enCero, recetasCon, eliminarProductos, factorUnidad,
   UNIDADES_MEDIDA, TIPOS_MOV, ORIGENES, valorInventario,
   tarifas,
 } from '../domain.js';
@@ -31,7 +31,7 @@ export function productos(_p, el, modulo) {
       <div class="card">
         <div class="card-head">
           <input type="search" id="s" placeholder="Buscar producto o categoría" value="${esc(st.s)}" style="max-width:300px">
-          <div class="row">${modulo === 'coal' && opera ? '<button id="dups">🔗 Unir repetidos</button>' : ''}<button id="csv">Exportar Excel</button>${opera ? '<button class="primary" id="nuevo">+ Nuevo producto</button>' : ''}</div>
+          <div class="row">${modulo === 'coal' && opera ? '<button id="dups">🔗 Unir repetidos</button>' : ''}${can('eliminar') ? '<button id="ceros">🗑 Eliminar en 0</button>' : ''}<button id="csv">Exportar Excel</button>${opera ? '<button class="primary" id="nuevo">+ Nuevo producto</button>' : ''}</div>
         </div>
         <div class="table-wrap"><table>
           <thead><tr>${modulo === 'cantina' ? '<th></th>' : ''}<th>Producto</th><th>Categoría</th><th>Unidad</th>
@@ -55,6 +55,7 @@ export function productos(_p, el, modulo) {
       </div>`;
     const s = el.querySelector('#s');
     s.oninput = () => { st.s = s.value.toLowerCase(); render(); const n = el.querySelector('#s'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+    el.querySelector('#ceros')?.addEventListener('click', () => cerosModal(modulo, render));
     el.querySelector('#dups')?.addEventListener('click', () => duplicadosModal(render));
     el.querySelector('#nuevo')?.addEventListener('click', () => productoForm(null, modulo, render));
     el.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => productoForm(get('productos', tr.dataset.id), modulo, render));
@@ -64,6 +65,39 @@ export function productos(_p, el, modulo) {
     ]);
   };
   render();
+}
+
+// Elimina varios productos sin existencias a la vez.
+function cerosModal(modulo, done) {
+  const rows = q('productos', p => p.modulo === modulo && p.estado !== 'eliminado' && enCero(p)).sort((a, b) => a.nombre.localeCompare(b.nombre))
+    .map(p => ({ p, rec: modulo === 'coal' ? recetasCon(p.id) : [] }));
+  const libres = rows.filter(r => !r.rec.length).length;
+  modal({
+    title: `Productos en 0 (${rows.length})`,
+    body: rows.length ? `<p class="small muted" style="margin-top:0">Marque los que ya no va a usar. Salen de la lista, pero sus movimientos anteriores se conservan y los balances no cambian.</p>
+      ${libres > 1 ? '<label class="check"><input type="checkbox" id="todos"> <b>Marcar todos</b></label>' : ''}
+      <table><tbody>${rows.map(({ p, rec }) => `<tr><td><label class="check"><input type="checkbox" data-id="${p.id}" ${rec.length ? 'disabled' : ''}> ${esc(p.nombre)}${p.estado === 'activo' ? '' : ' <span class="badge">Inactivo</span>'}</label>
+        ${rec.length ? `<div class="small muted">No se puede: está en la receta ${esc(rec.map(r => r.nombre).join(', '))}</div>` : ''}</td><td class="num small muted">0 ${esc(p.unidad_medida)}</td></tr>`).join('')}</tbody></table>`
+      : '<div class="empty">No hay productos en 0.</div>',
+    foot: rows.length ? '<button data-close>Cancelar</button><button class="danger" id="del" disabled>Eliminar</button>' : '<button data-close>Cerrar</button>',
+    onMount: (m, api) => {
+      const cs = [...m.querySelectorAll('[data-id]:not(:disabled)')];
+      const del = m.querySelector('#del'), todos = m.querySelector('#todos');
+      const elegidos = () => cs.filter(c => c.checked);
+      const pintar = () => {
+        const n = elegidos().length;
+        if (del) { del.disabled = !n; del.textContent = n ? `Eliminar (${n})` : 'Eliminar'; }
+        if (todos) todos.checked = n === cs.length;
+      };
+      cs.forEach(c => { c.onchange = pintar; });
+      if (todos) todos.onchange = () => { cs.forEach(c => { c.checked = todos.checked; }); pintar(); };
+      if (del) del.onclick = () => {
+        const ids = elegidos().map(c => c.dataset.id);
+        if (!confirm(`¿Eliminar ${ids.length} producto(s) de la lista?`)) return;
+        if (attempt(() => eliminarProductos(ids))) { api.close(); toast(`${ids.length} producto(s) eliminado(s)`); done(); }
+      };
+    },
+  });
 }
 
 // opts.enCompra: se abre desde el registro de una compra; no pide inventario inicial
@@ -113,8 +147,8 @@ export function productoForm(p, modulo, done, opts = {}) {
         <div class="table-wrap"><table><thead><tr><th>Desde</th><th class="num">Compra</th><th class="num">Tripulación</th><th class="num">Externo</th><th>Registró</th></tr></thead>
         <tbody>${hist.map(h => `<tr><td>${fdate(h.desde)}</td><td class="num">${money(h.compra)}</td><td class="num">${money(h.tripulacion)}</td><td class="num">${money(h.externo)}</td><td class="small">${esc(userName(h.creado_por))}</td></tr>`).join('')}</tbody></table></div>` : ''}`,
     foot: opera ? `
-      ${p ? `<button class="danger" id="toggle">${p.estado === 'activo' ? 'Desactivar' : 'Activar'}</button><span class="spacer"></span>` : ''}
-      <button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>` : '<button data-close>Cerrar</button>',
+      ${p ? `<button class="danger" id="toggle">${p.estado === 'activo' ? 'Desactivar' : 'Activar'}</button>${can('eliminar') && enCero(p) ? '<button class="danger" id="borrar">🗑 Eliminar</button>' : ''}<span class="spacer"></span>` : ''}
+      <button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>` : `${p && can('eliminar') && enCero(p) ? '<button class="danger" id="borrar">🗑 Eliminar</button><span class="spacer"></span>' : ''}<button data-close>Cerrar</button>`,
     onMount: (m, api) => {
       const fotoEl = m.querySelector('#foto');
       const paint = () => { if (fotoEl) fotoEl.innerHTML = thumb({ foto }).replace('<img', '<img style="width:100%;height:100%;object-fit:cover"'); };
@@ -163,6 +197,10 @@ export function productoForm(p, modulo, done, opts = {}) {
           <label class="check"><input type="radio" name="modo_um" value="corregir"> La unidad estaba mal escrita: las cantidades y el precio quedan igual</label></div>`;
       };
       if (!opera) m.querySelectorAll('#pf input, #pf select').forEach(i => i.disabled = true);
+      m.querySelector('#borrar')?.addEventListener('click', () => {
+        if (!confirm(`¿Eliminar "${p.nombre}"?\n\nSale de la lista; sus movimientos anteriores se conservan.`)) return;
+        if (attempt(() => eliminarProductos([p.id]))) { api.close(); toast('Producto eliminado'); done(); }
+      });
       m.querySelector('#toggle')?.addEventListener('click', () => {
         if (!opera) return toast('No tiene permiso para realizar esta acción.', true);
         const next = p.estado === 'activo' ? 'inactivo' : 'activo';
