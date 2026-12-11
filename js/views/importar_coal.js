@@ -48,11 +48,19 @@ export function importarCoal(_p, el) {
     });
     const porArt = {};
     Object.values(grupos).forEach(g => (porArt[g.origen + '|' + claveNombre(g.base)] ||= []).push(g));
+    // Kilos y libras del mismo artículo se suman en kilos (libra de 500 g).
+    Object.values(porArt).forEach(v => {
+      const kg = v.find(g => g.unidad === 'KG'), lb = v.find(g => g.unidad === 'LB');
+      if (!kg || !lb) return;
+      kg.lotes.push(...lb.lotes.map(l => ({ ...l, cantidad: l.cantidad * 0.5, costo: l.costo * 2 })));
+      kg.cantidad += lb.cantidad * 0.5; kg.valor += lb.valor;
+      v.splice(v.indexOf(lb), 1); delete grupos[lb.k];
+    });
     const separados = [];
     Object.values(porArt).filter(v => v.length > 1).forEach(v => {
       v.sort((a, b) => b.lotes.length - a.lotes.length || b.valor - a.valor);
       v.slice(1).forEach(g => { g.nombre = `${g.base} (${g.unidad})`; });
-      separados.push(`${v[0].base}: tiene lotes en ${v.map(g => g.unidad).join(', ')}; queda ${v[0].base} en ${v[0].unidad} y ${v.slice(1).map(g => g.nombre).join(', ')} aparte.`);
+      separados.push(`${v[0].base}: tiene lotes en ${v.map(g => g.unidad).join(', ')}; queda ${v[0].base} en ${v[0].unidad} y ${v.slice(1).map(g => g.nombre).join(', ')} aparte; después puede unirlos en Víveres → Unir repetidos.`);
     });
     const arts = Object.values(grupos).map(g => {
       const hit = existV.find(x => claveNombre(x.nombre) === claveNombre(g.nombre));

@@ -1,10 +1,11 @@
 // Vistas compartidas por CANTINA y COAL: productos, compras, gastos, inventario, proveedores.
+import { duplicadosModal } from './viveres.js';
 import { q, get, insert, update, can, todayStr, audit, userName, esUnidadNube } from '../store.js';
 import * as cloud from '../cloud.js';
 import { LECTURA_FACTURAS } from '../config.js';
 import {
   precioVigente, historialPrecios, setPrecio, stock, costoPromedio, kardex, crearProducto, ajusteInventario,
-  registrarCompra, anularCompra, registrarGasto, anularGasto, comparativoProveedores, productosModulo, validarProducto,
+  registrarCompra, anularCompra, registrarGasto, anularGasto, comparativoProveedores, productosModulo, validarProducto, validarViver, convertirUnidadViver, UNIDADES_COAL, unidadCoal, factorUnidad,
   UNIDADES_MEDIDA, TIPOS_MOV, ORIGENES, valorInventario,
   tarifas,
 } from '../domain.js';
@@ -12,6 +13,9 @@ import {
   esc, money, fdate, fdt, qty, toast, attempt, modal, askMotivo, exportCSV, rangeBar, bindRange, periodo,
   lineEditor, readImage, thumb, emptyRow, estadoBadge, kpi,
 } from '../ui.js';
+
+// Precio único del víver: el promedio de lo comprado.
+const precioViver = id => costoPromedio(id, 'convencional') || costoPromedio(id, 'operacional');
 
 const EMOJIS = ['🥤', '💧', '🧃', '☕', '🍫', '🍪', '🥔', '🍬', '🍞', '🥫', '🧻', '🧼', '🪥', '🔋', '🚬', '🍦', '🥜', '🍎', '📦'];
 
@@ -27,12 +31,12 @@ export function productos(_p, el, modulo) {
       <div class="card">
         <div class="card-head">
           <input type="search" id="s" placeholder="Buscar producto o categoría" value="${esc(st.s)}" style="max-width:300px">
-          <div class="row"><button id="csv">Exportar Excel</button>${opera ? '<button class="primary" id="nuevo">+ Nuevo producto</button>' : ''}</div>
+          <div class="row">${modulo === 'coal' && opera ? '<button id="dups">🔗 Unir repetidos</button>' : ''}<button id="csv">Exportar Excel</button>${opera ? '<button class="primary" id="nuevo">+ Nuevo producto</button>' : ''}</div>
         </div>
         <div class="table-wrap"><table>
           <thead><tr>${modulo === 'cantina' ? '<th></th>' : ''}<th>Producto</th><th>Categoría</th><th>Unidad</th>
             <th class="num">Stock</th>${modulo === 'coal' ? '<th class="num">Operacional</th>' : ''}
-            ${modulo === 'cantina' ? '<th class="num">P. compra</th><th class="num">P. tripulación</th><th class="num">P. externo</th>' : '<th class="num">Costo prom.</th>'}
+            ${modulo === 'cantina' ? '<th class="num">P. compra</th><th class="num">P. tripulación</th><th class="num">P. externo</th>' : '<th class="num">Precio promedio</th>'}
             <th>Estado</th></tr></thead>
           <tbody>${rows.map(p => {
             const pv = precioVigente(p.id) || {};
@@ -43,7 +47,7 @@ export function productos(_p, el, modulo) {
               <td><b>${esc(p.nombre)}</b></td><td>${esc(p.categoria || '')}</td><td>${esc(p.unidad_medida)}</td>
               <td class="num">${low ? `<span class="badge warn">${qty(s)}</span>` : qty(s)}</td>
               ${modulo === 'coal' ? `<td class="num">${qty(stock(p.id, 'operacional'))}</td>` : ''}
-              ${modulo === 'cantina' ? `<td class="num">${money(pv.compra)}</td><td class="num">${money(pv.tripulacion)}</td><td class="num">${money(pv.externo)}</td>` : `<td class="num">${money(costoPromedio(p.id))}</td>`}
+              ${modulo === 'cantina' ? `<td class="num">${money(pv.compra)}</td><td class="num">${money(pv.tripulacion)}</td><td class="num">${money(pv.externo)}</td>` : `<td class="num">${money(precioViver(p.id))}</td>`}
               <td>${p.estado === 'activo' ? '' : '<span class="badge">Inactivo</span>'}</td>
             </tr>`;
           }).join('') || emptyRow(9)}</tbody>
@@ -51,6 +55,7 @@ export function productos(_p, el, modulo) {
       </div>`;
     const s = el.querySelector('#s');
     s.oninput = () => { st.s = s.value.toLowerCase(); render(); const n = el.querySelector('#s'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+    el.querySelector('#dups')?.addEventListener('click', () => duplicadosModal(render));
     el.querySelector('#nuevo')?.addEventListener('click', () => productoForm(null, modulo, render));
     el.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => productoForm(get('productos', tr.dataset.id), modulo, render));
     el.querySelector('#csv').onclick = () => exportCSV(`productos_${modulo}_${todayStr()}`, [
@@ -83,8 +88,10 @@ export function productoForm(p, modulo, done, opts = {}) {
           </div></div>` : ''}
         <label class="field"><span>Nombre</span><input name="nombre" required value="${esc(p?.nombre || opts.prefill?.nombre || '')}"></label>
         <label class="field"><span>Categoría</span><input name="categoria" list="cats" value="${esc(p?.categoria || '')}"><datalist id="cats">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
-        <label class="field"><span>Unidad de medida</span><input name="unidad_medida" list="ums" required value="${esc(p?.unidad_medida || opts.prefill?.unidad_medida || 'UND')}"><datalist id="ums">${UNIDADES_MEDIDA.map(u => `<option value="${u}">`).join('')}</datalist></label>
+ ${modulo === 'coal' ? `<label class="field"><span>Unidad de medida</span><select name="unidad_medida">${Object.entries({ ...(p && !UNIDADES_COAL[p.unidad_medida] ? { [p.unidad_medida]: p.unidad_medida } : {}), ...UNIDADES_COAL }).map(([k, l]) => `<option value="${esc(k)}" ${k === (p ? p.unidad_medida : unidadCoal(opts.prefill?.unidad_medida)) ? 'selected' : ''}>${esc(l)}${l === k ? '' : ` (${k})`}</option>`).join('')}</select></label>` : `<label class="field"><span>Unidad de medida</span><input name="unidad_medida" list="ums" required value="${esc(p?.unidad_medida || opts.prefill?.unidad_medida || 'UND')}"><datalist id="ums">${UNIDADES_MEDIDA.map(u => `<option value="${u}">`).join('')}</datalist></label>`}
         <label class="field"><span>Stock mínimo (alerta)</span><input name="stock_min" type="number" step="any" min="0" value="${p?.stock_min ?? ''}"></label>
+        ${modulo === 'coal' && p ? `<div class="full" id="conv"></div>
+          <p class="small full" style="margin:0">Precio: <b>${money(precioViver(p.id))}</b> por ${esc(p.unidad_medida)} <span class="muted">(promedio de las compras; se actualiza solo con cada una)</span></p>` : ''}
         ${modulo === 'cantina' ? `
           <div class="full"><h3 style="margin:6px 0 0">Precios ${p ? '<span class="small muted">(un cambio crea un nuevo registro de vigencia; las ventas anteriores conservan su precio)</span>' : ''}</h3></div>
           <label class="field"><span>Precio de compra</span><input name="compra" type="number" min="0" value="${pv.compra ?? opts.prefill?.compra ?? ''}"></label>
@@ -145,7 +152,17 @@ export function productoForm(p, modulo, done, opts = {}) {
         // si solo se había escrito el %, se calcula el precio.
         pf.compra.addEventListener('input', () => pares.forEach(x => (x.precio.value === '' && x.pct.value !== '' ? x.desdePct() : x.desdePrecio())));
       }
-      if (!opera) m.querySelectorAll('#pf input').forEach(i => i.disabled = true);
+      // Cambio de unidad de un víver con existencias: ¿se convierte o estaba mal escrita?
+      const conv = m.querySelector('#conv');
+      const hayExistencia = () => stock(p.id, 'convencional') !== 0 || stock(p.id, 'operacional') !== 0;
+      if (conv && opera) m.querySelector('#pf').unidad_medida.onchange = e => {
+        const u = e.target.value;
+        if (u === p.unidad_medida || !hayExistencia()) { conv.innerHTML = ''; return; }
+        conv.innerHTML = `<div class="card" style="background:var(--navy-soft);border:0"><b>Cambia de ${esc(p.unidad_medida)} a ${esc(u)}</b>
+          <label class="check"><input type="radio" name="modo_um" value="convertir" checked> Convertir la existencia y el precio: <span class="equiv">1 ${esc(p.unidad_medida)} = <input type="number" name="factor_um" step="any" min="0" inputmode="decimal" value="${factorUnidad(p.unidad_medida, u) ?? ''}"> ${esc(u)}</span></label>
+          <label class="check"><input type="radio" name="modo_um" value="corregir"> La unidad estaba mal escrita: las cantidades y el precio quedan igual</label></div>`;
+      };
+      if (!opera) m.querySelectorAll('#pf input, #pf select').forEach(i => i.disabled = true);
       m.querySelector('#toggle')?.addEventListener('click', () => {
         if (!opera) return toast('No tiene permiso para realizar esta acción.', true);
         const next = p.estado === 'activo' ? 'inactivo' : 'activo';
@@ -166,7 +183,13 @@ export function productoForm(p, modulo, done, opts = {}) {
         const ok = attempt(() => {
           if (p) {
             if (!opera) throw new Error('No tiene permiso para realizar esta acción.');
+            if (modulo === 'coal' && data.nombre !== p.nombre) validarViver(data.nombre, [p.id]);
             validarProducto(modulo, data.nombre, p.id);
+            if (modulo === 'coal' && data.unidad_medida !== p.unidad_medida && hayExistencia() && f.modo_um?.value === 'convertir') {
+              if (p.estado !== 'activo') throw new Error('Active el víver antes de cambiarle la unidad.');
+              creado = convertirUnidadViver(p.id, data, f.factor_um.value);
+              return true;
+            }
             update('productos', p.id, data);
             audit('Producto modificado', 'productos', p.id, data.nombre);
             if (precio) setPrecio(p.id, precio);
