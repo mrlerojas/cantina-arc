@@ -382,3 +382,6 @@ td.combo input { width: 100%; }
   .parte { grid-template-columns: 1fr 1fr 36px; padding-bottom: 8px; border-bottom: 1px solid var(--line, #d0d7e2); }
   .parte [data-p=cliente_id] { grid-column: 1 / -1; }
 }
+/* Equivalencia de unidades (víveres) */
+.equiv { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.equiv input { width: 90px; min-width: 90px; }
