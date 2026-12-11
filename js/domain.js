@@ -26,6 +26,38 @@ export function validarProducto(modulo, nombre, exceptoId = null) {
   if (dup) throw new Error(`Ya existe un producto llamado "${dup.nombre}"${dup.estado === 'activo' ? '' : ' (inactivo)'}.`);
 }
 
+// ---- Víveres de COAL: unidad y nombre sin repetidos ----
+export const UNIDADES_COAL = { UND: 'Unidad', KG: 'Kilo', LB: 'Libra' };
+export function unidadCoal(u) {
+  const t = String(u || '').trim().toUpperCase().replace(/\.$/, '');
+  if (/^(KG|KGS|KL|KLS|KILO|KILOS|KILOGRAMOS?)$/.test(t)) return 'KG';
+  if (/^(LB|LBS|LIBRAS?)$/.test(t)) return 'LB';
+  return 'UND';
+}
+// Cuánto vale 1 unidad de "de" en "a" (libra de 500 g); null si no se puede saber.
+export const factorUnidad = (de, a) => (de === a ? 1 : de === 'LB' && a === 'KG' ? 0.5 : de === 'KG' && a === 'LB' ? 2 : null);
+// Palabras que identifican un víver: sin tildes, plurales, "de" ni la unidad entre paréntesis.
+// Así "AJO (LB)" = "AJO", "CREMA DE LECHE" = "CREMA LECHE", "PIÑAS" = "PIÑA".
+const palabrasViver = nombre => claveNombre(nombre).replace(/\((kg|lb|und|unidad|kilo|libra|manojo|bulto|paq|caja|bolsa)s?\)/g, ' ')
+  .split(/[^a-z0-9.]+/).filter(w => w && !['de', 'del', 'la', 'el', 'con'].includes(w))
+  .map(w => (w.length > 3 ? w.replace(/s$/, '').replace(/e$/, '') : w));
+const claveViver = nombre => palabrasViver(nombre).sort().join(' ');
+export function validarViver(nombre, excepto = []) {
+  if (!String(nombre || '').trim()) throw new Error('Indique el nombre del víver.');
+  const k = claveViver(nombre);
+  const dup = q('productos', p => p.modulo === 'coal' && p.estado !== 'eliminado' && !excepto.includes(p.id) && claveViver(p.nombre) === k)[0];
+  if (dup) throw new Error(`Ya existe el víver "${dup.nombre}"${dup.estado === 'activo' ? '' : ' (inactivo)'}. Use ese para no repetirlo.`);
+}
+// { iguales: grupos con el mismo nombre; parecidos: un víver y otros cuyo nombre lo contiene }
+export function posiblesDuplicados() {
+  const ps = productosModulo('coal').map(p => ({ p, w: palabrasViver(p.nombre), k: claveViver(p.nombre) }));
+  const porK = {};
+  ps.forEach(x => (porK[x.k] ||= []).push(x.p));
+  const parecidos = ps.filter(a => a.w.length && porK[a.k][0] === a.p).map(a => [...porK[a.k], ...ps.filter(b => b.k !== a.k && b.w[0] === a.w[0] && a.w.every(w => b.w.includes(w))).map(b => b.p)])
+    .filter(g => g.length > porK[claveViver(g[0].nombre)].length);
+  return { iguales: Object.values(porK).filter(g => g.length > 1), parecidos };
+}
+
 export const r3 = n => Math.round((Number(n) || 0) * 1000) / 1000;
 export const r0 = n => Math.round(Number(n) || 0);
 
@@ -88,7 +120,7 @@ function anularMovsRef(ref_tipo, ref_id) {
 
 export const TIPOS_MOV = {
   inicial: 'Inventario inicial', compra: 'Compra', venta: 'Venta', consumo: 'Consumo COAL',
-  operacional: 'Víveres operacionales', ajuste: 'Ajuste autorizado', corte: 'Corte de inventario',
+  operacional: 'Víveres operacionales', ajuste: 'Ajuste autorizado', corte: 'Corte de inventario', union: 'Unión / cambio de unidad',
 };
 
 export function kardex(producto_id, origen) {
@@ -231,7 +263,7 @@ export function crearProducto(data, inicial) {
   // La guardia puede crear un víver nuevo al registrar su ingreso, sin inventario inicial.
   if (data.modulo === 'coal' && !inicial && !can('coal.operar') && can('coal.recibir')) exigir('coal.recibir', 'coal');
   else exigir(data.modulo + '.operar', data.modulo);
-  validarProducto(data.modulo, data.nombre);
+  if (data.modulo === 'coal') validarViver(data.nombre); else validarProducto(data.modulo, data.nombre);
   const p = insert('productos', data);
   if (data.modulo === 'cantina') setPrecio(p.id, data._precio || {});
   delete p._precio;
@@ -241,6 +273,76 @@ export function crearProducto(data, inicial) {
   save();
   audit('Creación de producto', 'productos', p.id, `${p.nombre} (${p.modulo})`);
   return p;
+}
+
+// Pasa las existencias de un víver a otro sin cambiar su valor. factor: 1 unidad del origen = factor del destino.
+function trasladarExistencias(src, dest, factor) {
+  for (const origen of Object.keys(ORIGENES)) {
+    const s = stock(src.id, origen);
+    if (!(s > 0)) continue;
+    const valor = activeMovs(src.id, origen).reduce((t, m) => t + ((m.entrada || 0) - (m.salida || 0)) * (m.costo_unit || 0), 0);
+    const costo = valor > 0 ? valor / s : costoPromedio(src.id, origen);
+    const entra = r3(s * factor);
+    if (!(entra > 0)) throw new Error(`${src.nombre}: la equivalencia deja la existencia en cero.`);
+    const base = { modulo: 'coal', origen, tipo: 'union', ref_tipo: 'union', ref_id: dest.id };
+    addMov({ ...base, producto_id: src.id, salida: s, costo_unit: costo, detalle: `Pasa a ${dest.nombre} (${dest.unidad_medida})` });
+    addMov({ ...base, producto_id: dest.id, entrada: entra, costo_unit: s * costo / entra, detalle: `Viene de ${src.nombre} (${fmtQty(s)} ${src.unidad_medida})` });
+  }
+}
+
+// Une víveres repetidos en uno. Los anteriores no se borran: quedan "eliminado" con unido_a, y sus
+// compras y consumos ya registrados los siguen mostrando. origenes: [{ id, factor }]
+export function unirViveres({ destino_id, origenes }) {
+  exigir('coal.operar', 'coal');
+  const dest = get('productos', destino_id);
+  if (!dest || dest.modulo !== 'coal' || dest.estado !== 'activo') throw new Error('Elija el víver que se conserva.');
+  if (!origenes?.length) throw new Error('Elija los víveres que se van a unir.');
+  const vistos = new Set([dest.id]);
+  const plan = origenes.map(o => {
+    const p = get('productos', o.id);
+    if (!p || p.modulo !== 'coal' || p.estado === 'eliminado') throw new Error('Víver no encontrado.');
+    if (vistos.has(p.id)) throw new Error(`${p.nombre} está repetido en la lista.`);
+    vistos.add(p.id);
+    const factor = +o.factor;
+    if (!(factor > 0)) throw new Error(`Indique a cuántos ${dest.unidad_medida} equivale 1 ${p.unidad_medida} de ${p.nombre}.`);
+    for (const origen of Object.keys(ORIGENES)) {
+      const s = stock(p.id, origen);
+      if (s < 0) throw new Error(`${p.nombre} tiene existencia negativa; corríjala antes de unirlo.`);
+      if (s > 0 && !(r3(s * factor) > 0)) throw new Error(`${p.nombre}: la equivalencia deja la existencia en cero.`);
+    }
+    return { p, factor };
+  });
+  plan.forEach(({ p, factor }) => {
+    const antes = `${p.nombre}: ${fmtQty(stock(p.id))} ${p.unidad_medida}`;
+    trasladarExistencias(p, dest, factor);
+    q('recetas', r => r.estado === 'activo' && r.items.some(i => i.producto_id === p.id)).forEach(r => {
+      const items = [];
+      r.items.forEach(i => {
+        const it = i.producto_id === p.id ? { ...i, producto_id: dest.id, cantidad: r3(i.cantidad * factor) } : { ...i };
+        const ya = items.find(x => x.producto_id === it.producto_id);
+        if (ya) ya.cantidad = r3(ya.cantidad + it.cantidad); else items.push(it);
+      });
+      update('recetas', r.id, { items });
+    });
+    update('productos', p.id, { estado: 'eliminado', unido_a: dest.id, unido_factor: factor });
+    audit('Víveres unidos', 'productos', dest.id, `${antes} → ${dest.nombre} (1 ${p.unidad_medida} = ${fmtQty(factor)} ${dest.unidad_medida})`);
+  });
+  save();
+  return dest;
+}
+
+// Cambia la unidad de un víver convirtiendo su existencia y su precio. Crea el víver en la unidad
+// nueva y le pasa las existencias, para que el kardex anterior quede en la unidad en que se registró.
+export function convertirUnidadViver(id, datos, factor) {
+  exigir('coal.operar', 'coal');
+  const p = get('productos', id);
+  if (!p || p.modulo !== 'coal' || p.estado !== 'activo') throw new Error('Víver no encontrado.');
+  if (!(+factor > 0)) throw new Error(`Indique a cuántos ${datos.unidad_medida} equivale 1 ${p.unidad_medida}.`);
+  validarViver(datos.nombre, [id]);
+  if (Object.keys(ORIGENES).some(o => { const s = stock(id, o); return s < 0 || (s > 0 && !(r3(s * factor) > 0)); })) throw new Error('No se puede convertir la existencia de este víver.');
+  const nuevo = insert('productos', { ...datos, modulo: 'coal' }, { silent: true });
+  unirViveres({ destino_id: nuevo.id, origenes: [{ id, factor: +factor }] });
+  return nuevo;
 }
 
 export function stockBajo(modulo) {
@@ -1147,6 +1249,11 @@ export function anularConsumo(id, motivo) {
   anularMovsRef('consumo', id);
   update('consumos', id, { estado: 'anulado', motivo });
   const p = get('productos', c.producto_id);
+  // Si el víver ya se unió a otro, lo que vuelve al inventario pasa a ese otro.
+  for (let v = p; v?.unido_a; v = get('productos', v.unido_a)) {
+    const d = get('productos', v.unido_a);
+    if (d) trasladarExistencias(v, d, v.unido_factor || 1);
+  }
   audit('Anulación de consumo', 'consumos', id, `${c.fecha} ${p?.nombre} ${c.cantidad}`, motivo);
 }
 
