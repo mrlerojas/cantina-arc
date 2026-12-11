@@ -285,12 +285,10 @@ export function anularPago(id, motivo) {
 }
 
 // ======================= VENTAS (CANTINA) =======================
-export function registrarVenta({ tipo_precio, cliente_id = null, items, forma, metodo, pagado, fecha = todayStr() }) {
-  exigir('cantina.operar', 'cantina');
+// Valida los productos pedidos y los convierte en renglones de venta con su precio y costo.
+function lineasVenta(tipo_precio, items, fecha) {
   if (!items.length) throw new Error('Agregue productos a la venta.');
   if (items.some(it => !(r3(it.cantidad) > 0))) throw new Error('Las cantidades deben ser mayores que cero.');
-  if (forma === 'credito' && !cliente_id) throw new Error('Una venta a crédito requiere un cliente.');
-  if (forma === 'credito' && +pagado < 0) throw new Error('El abono no puede ser negativo.');
   const ajustes = [];
   const lines = items.map(it => {
     const p = get('productos', it.producto_id);
@@ -312,7 +310,14 @@ export function registrarVenta({ tipo_precio, cliente_id = null, items, forma, m
       ...(precio !== lista ? { precio_lista: lista } : {}),
     };
   });
-  const total = r0(lines.reduce((s, l) => s + l.cantidad * l.precio, 0));
+  return { lines, ajustes, total: r0(lines.reduce((s, l) => s + l.cantidad * l.precio, 0)) };
+}
+
+export function registrarVenta({ tipo_precio, cliente_id = null, items, forma, metodo, pagado, fecha = todayStr() }) {
+  exigir('cantina.operar', 'cantina');
+  if (forma === 'credito' && !cliente_id) throw new Error('Una venta a crédito requiere un cliente.');
+  if (forma === 'credito' && +pagado < 0) throw new Error('El abono no puede ser negativo.');
+  const { lines, ajustes, total } = lineasVenta(tipo_precio, items, fecha);
   const pag = forma === 'contado' ? total : Math.min(r0(pagado || 0), total);
   const saldo_anterior = cliente_id ? saldoCliente(cliente_id) : 0;
   const venta = insert('ventas', {
@@ -326,6 +331,54 @@ export function registrarVenta({ tipo_precio, cliente_id = null, items, forma, m
   save();
   audit('Venta registrada', 'ventas', venta.id, `Venta #${pad(venta.numero)} $${total} (${forma})` + (ajustes.length ? ` · precio ajustado: ${ajustes.join(', ')}` : ''));
   return venta;
+}
+
+// Una misma cuenta repartida entre varios clientes. Se guarda una venta por cliente, con el valor
+// exacto que le toca y la fracción correspondiente de cada producto: así el saldo, el recibo, la
+// comisión y la anulación de cada uno funcionan igual que en cualquier venta.
+// partes: [{ cliente_id, valor, forma: 'contado' | 'credito', metodo }]; los valores deben sumar el total.
+export function registrarVentaDividida({ tipo_precio, items, partes, fecha = todayStr() }) {
+  exigir('cantina.operar', 'cantina');
+  const { lines, ajustes, total } = lineasVenta(tipo_precio, items, fecha);
+  if (!(partes?.length >= 2)) throw new Error('Para dividir la cuenta agregue al menos dos clientes.');
+  const vistos = new Set();
+  partes.forEach((p, i) => {
+    const c = p.cliente_id ? get('clientes', p.cliente_id) : null;
+    if (p.cliente_id && (!c || c.estado !== 'activo')) throw new Error('Cliente no encontrado.');
+    if (p.forma === 'credito' && !c) throw new Error(`Elija el cliente de la parte ${i + 1}: un crédito requiere un cliente.`);
+    if (c && vistos.has(c.id)) throw new Error(`${nombreCliente(c)} está dos veces.`);
+    if (c) vistos.add(c.id);
+    if (!(Number.isInteger(+p.valor) && +p.valor > 0)) throw new Error(`La parte ${i + 1} debe ser un valor en pesos mayor que cero.`);
+  });
+  const suma = partes.reduce((s, p) => s + +p.valor, 0);
+  if (suma !== total) throw new Error(`Las partes suman ${money(suma)} y la cuenta es ${money(total)}.`);
+  const grupo = Math.random().toString(36).slice(2, 12);
+  const cuenta = lines.map(l => ({ nombre: l.nombre, cantidad: l.cantidad, precio: l.precio }));
+  const ventas = [];
+  let acum = 0;
+  partes.forEach((p, i) => {
+    const desde = acum; acum += +p.valor;
+    // Reparto acumulado: las fracciones suman exactamente la cantidad vendida.
+    const propias = lines
+      .map(l => ({ ...l, cantidad: r3(r3(l.cantidad * acum / total) - r3(l.cantidad * desde / total)) }))
+      .filter(l => l.cantidad > 0);
+    const cliente_id = p.cliente_id || null;
+    const venta = insert('ventas', {
+      numero: nextSeq('venta'), fecha, hora: new Date().toTimeString().slice(0, 5),
+      tipo_precio, cliente_id, items: propias, total: +p.valor, forma: p.forma, metodo: p.metodo || '',
+      pagado: p.forma === 'contado' ? +p.valor : 0, saldo_anterior: cliente_id ? saldoCliente(cliente_id) : 0,
+      division: { grupo, parte: i + 1, de: partes.length, total, cuenta },
+    }, { silent: true });
+    propias.forEach(l => addMov({
+      producto_id: l.producto_id, modulo: 'cantina', fecha, tipo: 'venta', salida: l.cantidad, costo_unit: l.costo,
+      ref_tipo: 'venta', ref_id: venta.id, detalle: `Venta #${pad(venta.numero)} (parte ${i + 1} de ${partes.length})`,
+    }));
+    ventas.push(venta);
+  });
+  save();
+  audit('Venta dividida', 'ventas', ventas[0].id, `${money(total)} entre ${partes.length}: ` + ventas.map(v => `#${pad(v.numero)} ${nombreCliente(v.cliente_id && get('clientes', v.cliente_id))} ${money(v.total)} (${v.forma})`).join('; ')
+    + (ajustes.length ? ` · precio ajustado: ${ajustes.join(', ')}` : ''));
+  return ventas;
 }
 
 export function anularVenta(id, motivo) {
@@ -512,9 +565,12 @@ export function reciboTexto(v) {
   L.push(`Fecha: ${fdate(v.fecha)} ${v.hora || ''}`);
   if (c) L.push(`Cliente: ${nombreCliente(c)}`);
   L.push('');
-  v.items.forEach(i => L.push(`${fmtQty(i.cantidad)} x ${i.nombre}  ${money(i.cantidad * i.precio)}`));
+  const d = v.division;
+  if (d) L.push(`Cuenta compartida entre ${d.de}:`);
+  (d ? d.cuenta : v.items).forEach(i => L.push(`${fmtQty(i.cantidad)} x ${i.nombre}  ${money(i.cantidad * i.precio)}`));
   L.push('');
-  L.push(`*TOTAL: ${money(v.total)}*`);
+  if (d) L.push(`Total de la cuenta: ${money(d.total)}`);
+  L.push(`*${d ? 'SU PARTE' : 'TOTAL'}: ${money(v.total)}*`);
   const conMetodo = v.metodo && (v.forma !== 'credito' || v.pagado > 0);
   L.push(`Forma de pago: ${v.forma === 'credito' ? 'Crédito' : 'Contado'}${conMetodo ? ' — ' + v.metodo : ''}`);
   if (v.forma === 'credito') {
