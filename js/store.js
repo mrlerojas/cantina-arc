@@ -22,7 +22,7 @@ export const ROLES = {
 
 const ROLE_PERMS = {
   admin: ['*'],
-  supervisor: ['cantina.ver', 'coal.ver', 'balances', 'auditoria'],
+  supervisor: ['cantina.ver', 'coal.ver', 'balances', 'auditoria', 'eliminar'], // eliminar: productos en 0
   cantina: ['cantina.ver', 'cantina.operar'],
   coal: ['coal.ver', 'coal.operar'],
   // Cuenta compartida de la guardia: solo registra y firma el ingreso de víveres.
@@ -372,7 +372,7 @@ export function licencia() {
   const vigente = l.estado === 'activa' && (dias === null || dias >= 0);
   return { aplica: true, vigente, modulos: l.modulos || {}, vence: l.vence, estado: l.estado, dias };
 }
-const PERMISOS_DE_ESCRITURA = new Set(['cantina.operar', 'coal.operar', 'coal.recibir', 'anular', 'ajustes']);
+const PERMISOS_DE_ESCRITURA = new Set(['cantina.operar', 'coal.operar', 'coal.recibir', 'anular', 'ajustes', 'eliminar']);
 
 export function can(p, u = currentUser()) {
   if (PERMISOS_DE_ESCRITURA.has(p) && !licencia().vigente) return false; // solo consulta

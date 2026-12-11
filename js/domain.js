@@ -114,8 +114,13 @@ export function addMov(m) {
 }
 
 function anularMovsRef(ref_tipo, ref_id) {
-  q('movimientos', m => m.ref_tipo === ref_tipo && m.ref_id === ref_id && m.estado === 'activo')
-    .forEach(m => { m.estado = 'anulado'; m.modificado_en = new Date().toISOString(); m.modificado_por = currentUser().id; });
+  const movs = q('movimientos', m => m.ref_tipo === ref_tipo && m.ref_id === ref_id && m.estado === 'activo');
+  movs.forEach(m => { m.estado = 'anulado'; m.modificado_en = new Date().toISOString(); m.modificado_por = currentUser().id; });
+  // Si el producto se había eliminado por estar en 0 y vuelve a tener existencias, vuelve a la lista.
+  new Set(movs.map(m => m.producto_id)).forEach(id => {
+    const p = get('productos', id);
+    if (p?.estado === 'eliminado' && !p.unido_a && !enCero(p)) update('productos', id, { estado: 'activo' });
+  });
 }
 
 export const TIPOS_MOV = {
@@ -273,6 +278,28 @@ export function crearProducto(data, inicial) {
   save();
   audit('Creación de producto', 'productos', p.id, `${p.nombre} (${p.modulo})`);
   return p;
+}
+
+// ---- Eliminar productos en 0 ----
+export const enCero = p => Object.keys(ORIGENES).every(o => stock(p.id, o) === 0);
+export const recetasCon = id => q('recetas', r => r.estado === 'activo' && r.items.some(i => i.producto_id === id));
+// Se quitan de la lista; sus ventas, compras, consumos y kardex se conservan.
+export function eliminarProductos(ids) {
+  const ps = [...new Set(ids)].map(id => get('productos', id));
+  if (!can('eliminar')) throw new Error('Solo el Administrador / Comandante o el Segundo Comandante pueden eliminar productos.');
+  if (!ps.length) throw new Error('Elija los productos que va a eliminar.');
+  ps.forEach(p => {
+    if (!p || p.estado === 'eliminado') throw new Error('Producto no encontrado.');
+    exigir('eliminar', p.modulo);
+    if (!enCero(p)) throw new Error(`${p.nombre} todavía tiene existencias: solo se eliminan productos en 0.`);
+    const r = recetasCon(p.id);
+    if (r.length) throw new Error(`${p.nombre} está en la receta "${r[0].nombre}". Quítelo de la receta primero.`);
+  });
+  ps.forEach(p => {
+    update('productos', p.id, { estado: 'eliminado' });
+    audit('Producto eliminado', 'productos', p.id, `${p.nombre} (${p.modulo})`);
+  });
+  return ps.length;
 }
 
 // Pasa las existencias de un víver a otro sin cambiar su valor. factor: 1 unidad del origen = factor del destino.
