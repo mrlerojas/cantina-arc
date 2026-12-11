@@ -375,3 +375,10 @@ td.combo input { width: 100%; }
 .combo-op { padding: 9px 12px; cursor: pointer; font-size: 14px; }
 .combo-op.on, .combo-op:hover { background: var(--navy-soft, #e8eef7); }
 .combo-vacio { padding: 9px 12px; color: var(--muted, #888); font-size: 14px; }
+/* Cuenta dividida entre clientes */
+.parte { display: grid; grid-template-columns: minmax(0, 1fr) 110px 130px 36px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.parte > * { min-width: 0; width: 100%; }
+@media (max-width: 560px) {
+  .parte { grid-template-columns: 1fr 1fr 36px; padding-bottom: 8px; border-bottom: 1px solid var(--line, #d0d7e2); }
+  .parte [data-p=cliente_id] { grid-column: 1 / -1; }
+}
