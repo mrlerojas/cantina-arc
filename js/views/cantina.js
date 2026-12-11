@@ -1,6 +1,6 @@
 import { q, get, insert, update, can, currentUnit, todayStr, audit, userName } from '../store.js';
 import {
-  precioVigente, stock, registrarVenta, anularVenta, saldoCliente, registrarPago, anularPago, nombreCliente,
+  precioVigente, stock, registrarVenta, registrarVentaDividida, anularVenta, saldoCliente, registrarPago, anularPago, nombreCliente,
   reciboTexto, estadoCuentaTexto, waLink, balanceCantina, METODOS_PAGO, pad, productosModulo, ajustarSaldoAnterior, tipoCorteNombre,
   configCantina, guardarConfigCantina, esClienteBuque,
 } from '../domain.js';
@@ -157,6 +157,7 @@ export function pos(_p, el) {
             <div class="row"><select id="cli" style="flex:1"><option value="">Consumidor general (sin cuenta)</option>
               ${clientes.map(c => `<option value="${c.id}" ${c.id === cart.cliente_id ? 'selected' : ''}>${esc(nombreCliente(c))}${c.tipo === 'externo' ? ' (externo)' : ''}</option>`).join('')}
             </select><button type="button" id="nuevo-cli">+ Nuevo</button></div></label>
+          <button type="button" id="dividir">👥 Dividir entre varios clientes</button>
           <div><div class="seg" id="forma"><button class="on" data-f="contado">Contado</button><button data-f="credito">Crédito</button></div></div>
           <label class="field"><span>Método de pago</span><select id="metodo">${METODOS_PAGO.map(m => `<option>${m}</option>`).join('')}</select></label>
           <label class="field hidden" id="abono-wrap"><span>Abono inicial (opcional)</span><input type="number" id="abono" min="0" inputmode="numeric" value="0"></label>
@@ -202,6 +203,93 @@ export function pos(_p, el) {
           toast(`Venta #${pad(v.numero)} registrada`);
           showRecibo(v, true);
         };
+        m.querySelector('#dividir').onclick = () => {
+          const pago = st.forma === 'credito' ? 'credito' : m.querySelector('#metodo').value;
+          const primero = cli.value;
+          api.close(); dividir(primero, pago);
+        };
+      },
+    });
+  }
+
+  // Reparte la cuenta entre varios clientes: en partes iguales o con el valor que se escriba.
+  function dividir(primero, pago) {
+    const tot = Math.round(total(precio));
+    // fijo: el valor lo escribió el usuario; lo que falte se reparte entre los demás.
+    const partes = [{ cliente_id: primero, valor: 0, fijo: false, pago }, { cliente_id: '', valor: 0, fijo: false, pago }];
+    const clientes = q('clientes', c => c.estado === 'activo').sort((a, b) => nombreCliente(a).localeCompare(nombreCliente(b)));
+    const repartir = () => {
+      const libres = partes.filter(p => !p.fijo);
+      const resto = Math.max(0, tot - partes.filter(p => p.fijo).reduce((s, p) => s + p.valor, 0));
+      libres.forEach((p, i) => { p.valor = Math.floor(resto / libres.length) + (i < resto % libres.length ? 1 : 0); });
+    };
+    modal({
+      title: `Dividir ${money(tot)}`,
+      body: `<div class="stack">
+        <p class="small muted" style="margin:0">Se divide en partes iguales. Si alguien paga otro valor, escríbalo y el resto se reparte entre los demás. A cada cliente le queda su propia venta y su recibo.</p>
+        <div id="partes"></div>
+        <div class="row"><button type="button" class="sm" id="mas">+ Agregar cliente</button>
+          <button type="button" class="sm" id="nuevo">+ Cliente nuevo</button>
+          <button type="button" class="sm" id="iguales">Partes iguales</button></div>
+        <div class="card" style="background:var(--navy-soft);border:0" id="suma"></div></div>`,
+      foot: `<button id="volver">Volver</button><button class="primary lg" id="ok">Confirmar venta</button>`,
+      onMount: (m, api) => {
+        const suma = () => {
+          const s = partes.reduce((a, p) => a + p.valor, 0);
+          m.querySelector('#suma').innerHTML = `<div class="row"><span>Suma de las partes</span><span class="spacer"></span><b>${money(s)}</b></div>
+            ${s !== tot ? `<div class="row small neg"><span>${s < tot ? 'Falta' : 'Sobra'}</span><span class="spacer"></span><b>${money(Math.abs(tot - s))}</b></div>` : ''}`;
+          m.querySelector('#ok').disabled = s !== tot;
+        };
+        const pintar = () => {
+          repartir();
+          m.querySelector('#partes').innerHTML = partes.map((p, i) => `<div class="parte" data-i="${i}">
+            <select data-p="cliente_id" aria-label="Cliente ${i + 1}"><option value="">${p.pago === 'credito' ? 'Elija el cliente…' : 'Consumidor general'}</option>
+              ${clientes.map(c => `<option value="${c.id}" ${c.id === p.cliente_id ? 'selected' : ''}>${esc(nombreCliente(c))}${c.tipo === 'externo' ? ' (externo)' : ''}</option>`).join('')}</select>
+            <input type="number" min="1" step="1" inputmode="numeric" data-p="valor" value="${p.valor}" aria-label="Valor ${i + 1}">
+            <select data-p="pago" aria-label="Pago ${i + 1}"><option value="credito">Crédito</option>${METODOS_PAGO.map(x => `<option ${p.pago === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+            <button type="button" class="ghost sm" data-quitar title="Quitar" ${partes.length > 2 ? '' : 'disabled'}>✕</button></div>`).join('');
+          m.querySelectorAll('.parte').forEach(d => {
+            const p = partes[+d.dataset.i];
+            const campo = k => d.querySelector(`[data-p=${k}]`);
+            campo('cliente_id').onchange = e => { p.cliente_id = e.target.value; };
+            campo('pago').onchange = e => { p.pago = e.target.value; campo('cliente_id').options[0].textContent = p.pago === 'credito' ? 'Elija el cliente…' : 'Consumidor general'; };
+            campo('valor').oninput = e => {
+              p.valor = Math.max(0, Math.round(+e.target.value || 0)); p.fijo = true;
+              repartir();
+              m.querySelectorAll('.parte').forEach(o => { if (o !== d) o.querySelector('[data-p=valor]').value = partes[+o.dataset.i].valor; });
+              suma();
+            };
+            d.querySelector('[data-quitar]').onclick = () => { partes.splice(+d.dataset.i, 1); pintar(); };
+          });
+          suma();
+        };
+        m.querySelector('#mas').onclick = () => { partes.push({ cliente_id: '', valor: 0, fijo: false, pago: partes[partes.length - 1].pago }); pintar(); };
+        m.querySelector('#iguales').onclick = () => { partes.forEach(p => { p.fijo = false; }); pintar(); };
+        m.querySelector('#nuevo').onclick = () => clienteForm(null, c => {
+          clientes.push(c);
+          const vacia = partes.find(p => !p.cliente_id);
+          if (vacia) vacia.cliente_id = c.id; else partes.push({ cliente_id: c.id, valor: 0, fijo: false, pago: partes[partes.length - 1].pago });
+          pintar();
+        }, cart.tipo);
+        m.querySelector('#volver').onclick = () => { api.close(); cart.cliente_id = partes[0].cliente_id; checkout(); };
+        m.querySelector('#ok').onclick = () => {
+          const vs = attempt(() => registrarVentaDividida({
+            tipo_precio: cart.tipo,
+            items: Object.entries(cart.items).map(([producto_id, cantidad]) => ({ producto_id, cantidad, precio: cart.precios[producto_id] })),
+            partes: partes.map(p => ({ cliente_id: p.cliente_id || null, valor: p.valor, forma: p.pago === 'credito' ? 'credito' : 'contado', metodo: p.pago === 'credito' ? '' : p.pago })),
+          }));
+          if (!vs) return;
+          cart.items = {}; cart.precios = {}; cart.cliente_id = '';
+          api.close(); render();
+          toast(`Cuenta dividida en ${vs.length} ventas`);
+          modal({
+            title: 'Recibos de la cuenta',
+            body: `<table><tbody>${vs.map(v => `<tr><td><b>${esc(nombreCliente(v.cliente_id && get('clientes', v.cliente_id)))}</b><div class="small muted">#${pad(v.numero)} · ${v.forma === 'credito' ? 'Crédito' : esc(v.metodo)}</div></td><td class="num">${money(v.total)}</td><td class="num"><button class="sm" data-rec="${v.id}">Recibo</button></td></tr>`).join('')}</tbody></table>`,
+            foot: '<button class="primary" data-close>Nueva venta</button>',
+            onMount: r => r.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => showRecibo(get('ventas', b.dataset.rec))),
+          });
+        };
+        pintar();
       },
     });
   }
@@ -415,7 +503,7 @@ export function ventas(_p, el) {
           <tbody>${rows.map(v => `<tr class="${v.estado === 'anulado' ? 'anulado' : ''}">
             <td><a href="#" data-ver="${v.id}">${pad(v.numero)}</a></td>
             <td>${fdate(v.fecha)} <span class="small muted">${v.hora || ''}</span></td>
-            <td>${esc(nombreCliente(get('clientes', v.cliente_id)))}</td>
+            <td>${esc(nombreCliente(get('clientes', v.cliente_id)))}${v.division ? `<div class="small muted">Compartida ${v.division.parte} de ${v.division.de}</div>` : ''}</td>
             <td>${v.tipo_precio === 'externo' ? 'Externo' : 'Tripulación'}</td>
             <td>${v.forma === 'credito' ? 'Crédito' : 'Contado'} <span class="small muted">${esc(v.forma !== 'credito' || v.pagado > 0 ? v.metodo || '' : '')}</span></td>
             <td class="num"><b>${money(v.total)}</b></td>
