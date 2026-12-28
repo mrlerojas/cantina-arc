@@ -360,6 +360,7 @@ tr.clickable:hover td { background: #f8f9fb; }
 .mk-C { background: #1f6f43; color: #fff; border-color: #1f6f43; }
 .mk-M { background: #2b5fa8; color: #fff; border-color: #2b5fa8; }
 .mk-A { background: #b7791f; color: #fff; border-color: #b7791f; }
+.mk-nov { color: var(--muted, #999); background: repeating-linear-gradient(45deg, transparent 0 4px, rgba(0,0,0,.06) 4px 8px); font-weight: 400; }
 .arr-lista { display: grid; gap: 6px; }
 .arr-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line, #ddd); border-radius: 8px; }
 .arr-item.on { background: var(--navy-soft); }
