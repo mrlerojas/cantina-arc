@@ -4,7 +4,7 @@ import { q, can, currentUnit, todayStr, addDays } from '../store.js';
 import {
   personalCoal, guardarPersona, arrancheDia, marcarArranche, aportesArranche, cobroArranche, tarifasArranche, tarifaPersona,
   nombrePersona, marcaModalidad, eliminarPersona, diasConMarca, llenarArranche, esFinDeSemana, MARCAS, tiposPersonal, nombreTipo as nombreTipoRaw, ordenTipo, cuentaComo, MODALIDADES,
-  esAusencia, novedadAbierta, novedadEn, saltarAlLlenar, marcasPersona,
+  esAusencia, novedadActual, novedadEn, saltarAlLlenar, marcasPersona, modalidadEn,
 } from '../domain.js';
 import { esc, money, fdate, toast, attempt, modal, exportCSV, printDoc, emptyRow, kpi } from '../ui.js';
 
@@ -29,6 +29,14 @@ export function arranche(params, el) {
   if (!st.d1) [st.d1, st.d2] = periodoArranche();
   if (params.f) { st.fecha = params.f; st.vista = 'dia'; if (params.f < st.d1 || params.f > st.d2) [st.d1, st.d2] = periodoArranche(params.f); }
   const opera = can('coal.operar');
+
+  // Un toque en una casilla. En un día de permiso, vacaciones o comisión se pide confirmación.
+  const marcarAMano = (f, pid, m) => {
+    const p = personalCoal({ eliminados: true }).find(x => x.id === pid);
+    const nov = m && novedadEn(p, f);
+    if (nov && !confirm(`${nombrePersona(p)} está en ${nov.modalidad} desde el ${fdate(nov.desde)}.\n\n¿Marcarle ${MARCAS[m].toLowerCase()} (${m}) el ${fdate(f)} igual? Quedará en la auditoría.`)) return;
+    if (attempt(() => marcarArranche(f, { [pid]: m }, { forzar: !!nov }))) render();
+  };
 
   const render = () => {
     const scroll = el.querySelector('.arr-wrap')?.scrollLeft;
@@ -79,7 +87,7 @@ export function arranche(params, el) {
       if (!opera) return toast('Solo quien opera COAL puede marcar el arranche.', true);
       const [pid, f] = b.dataset.cel.split('|');
       const sig = CICLO[(CICLO.indexOf(b.dataset.m) + 1) % CICLO.length];
-      if (attempt(() => marcarArranche(f, { [pid]: sig }))) render();
+      marcarAMano(f, pid, sig);
     });
     el.querySelectorAll('[data-irdia]').forEach(b => b.onclick = () => { st.fecha = b.dataset.irdia; st.vista = 'dia'; render(); });
 
@@ -94,12 +102,12 @@ export function arranche(params, el) {
         if (!opera) return;
         const [pid, m] = b.dataset.marca.split('|');
         const actual = arrancheDia(st.fecha)?.marcas?.[pid] || '';
-        if (attempt(() => marcarArranche(st.fecha, { [pid]: actual === m ? '' : m }))) render();
+        marcarAMano(st.fecha, pid, actual === m ? '' : m);
       });
       el.querySelector('#llenar')?.addEventListener('click', () => {
         const ya = arrancheDia(st.fecha)?.marcas || {};
         const cambios = {};
-        pers.filter(p => p.estado === 'activo' && !saltarAlLlenar(p, st.fecha)).forEach(p => { const m = marcaModalidad(p.modalidad); if (m && !ya[p.id]) cambios[p.id] = m; });
+        pers.filter(p => p.estado === 'activo' && !saltarAlLlenar(p, st.fecha)).forEach(p => { const m = marcaModalidad(modalidadEn(p, st.fecha)); if (m && !ya[p.id]) cambios[p.id] = m; });
         if (!Object.keys(cambios).length) return toast('No hay nadie más para marcar según su modalidad.');
         if (attempt(() => marcarArranche(st.fecha, cambios))) { toast(`${Object.keys(cambios).length} personas marcadas; ajuste las novedades.`); render(); }
       });
@@ -187,7 +195,10 @@ function listaPersonal(done) {
 }
 
 // "desde el 20/12" junto a la modalidad de quien está de permiso, vacaciones o comisión.
-const desdeTxt = p => { const a = esAusencia(p.modalidad) && novedadAbierta(p); return a ? ` desde ${fdate(a.desde)}` : ''; };
+const desdeTxt = p => {
+  const a = novedadActual(p); if (!a) return '';
+  return ` desde ${fdate(a.desde).slice(0, 5)}` + (a.hasta ? ` hasta ${fdate(a.hasta).slice(0, 5)}${a.hasta < todayStr() ? ` (terminó; ya ${esc(a.vuelve || 'COMPLETO')})` : `, luego ${esc(a.vuelve || 'COMPLETO')}`}` : '');
+};
 
 function personaForm(p, done) {
   const opera = can('coal.operar');
@@ -207,17 +218,22 @@ function personaForm(p, done) {
     onMount: m => {
       // Novedad: desde qué fecha deja de arranchar (o desde cuándo vuelve).
       const f0 = m.querySelector('#pf'); const nov = m.querySelector('#nov');
-      const abierta = novedadAbierta(p);
+      const abierta = novedadActual(p);
       const pintarNov = () => {
         const mod = f0.modalidad.value;
         if (esAusencia(mod)) {
-          const v = f0.novedad_desde?.value || (abierta && abierta.modalidad === mod ? abierta.desde : todayStr());
-          const qs = p ? marcasPersona(p.id, v) : [];
-          nov.innerHTML = `<div class="card" style="background:var(--navy-soft);border:0;margin:0">
+          const misma = abierta && abierta.modalidad === mod;
+          const v = f0.novedad_desde?.value || (misma ? abierta.desde : todayStr());
+          const h = f0.novedad_hasta ? f0.novedad_hasta.value : (misma ? abierta.hasta || '' : '');
+          const vu = f0.vuelve?.value || abierta?.vuelve || (p && !esAusencia(p.modalidad) ? p.modalidad : 'COMPLETO');
+          const qs = p ? marcasPersona(p.id, v, h || null) : [];
+          nov.innerHTML = `<div class="card" style="background:var(--navy-soft);border:0;margin:0"><div class="form-grid">
             <label class="field"><span>En ${esc(mod)} desde</span><input type="date" name="novedad_desde" value="${v}" ${dis}></label>
-            <p class="small" style="margin:6px 0 0">Desde ese día no se le marca ni se le cobra arranche, hasta que se cambie su modalidad.${qs.length ? ` <b>Se le quitarán ${qs.length} marca(s) ya puestas (${money(qs.reduce((s, x) => s + x.valor, 0))})</b>: ${qs.map(x => `${fdate(x.fecha).slice(0, 5)} ${x.marca}`).join(', ')}.` : ''}</p></div>`;
-          nov.querySelector('[name=novedad_desde]').onchange = pintarNov;
-        } else if (abierta) {
+            <label class="field"><span>Término (último día, opcional)</span><input type="date" name="novedad_hasta" value="${h}" min="${v}" ${dis}></label>
+            <label class="field"><span>Al terminar vuelve a</span><select name="vuelve" ${dis}>${['COMPLETO', 'MEDIO'].map(x => `<option ${x === vu ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
+            <p class="small" style="margin:6px 0 0">${h ? `Del ${fdate(v)} al ${fdate(h)} no se le marca ni se le cobra arranche; desde el ${fdate(addDays(h, 1))} vuelve a ${esc(vu)} y sus días se pueden marcar normalmente.` : 'Desde ese día no se le marca ni se le cobra arranche, hasta que se ponga el término o se cambie su modalidad.'}${qs.length ? ` <b>Se le quitarán ${qs.length} marca(s) ya puestas (${money(qs.reduce((s, x) => s + x.valor, 0))})</b>: ${qs.map(x => `${fdate(x.fecha).slice(0, 5)} ${x.marca}`).join(', ')}.` : ''}</p></div>`;
+          nov.querySelectorAll('input, select').forEach(i => { i.onchange = pintarNov; });
+        } else if (abierta && (!abierta.hasta || abierta.hasta >= todayStr())) {
           nov.innerHTML = `<div class="card" style="background:var(--navy-soft);border:0;margin:0">
             <label class="field"><span>Vuelve a arranchar desde</span><input type="date" name="regreso" value="${f0.regreso?.value || todayStr()}" ${dis}></label>
             <p class="small muted" style="margin:6px 0 0">Estuvo en ${esc(abierta.modalidad)} desde el ${fdate(abierta.desde)}. Los días anteriores al regreso siguen sin cobro.</p></div>`;
@@ -232,13 +248,13 @@ function personaForm(p, done) {
       m.querySelector('#ok')?.addEventListener('click', () => {
       const f = m.querySelector('#pf');
       if (f.novedad_desde && p) {
-        const qs = marcasPersona(p.id, f.novedad_desde.value);
+        const qs = marcasPersona(p.id, f.novedad_desde.value, f.novedad_hasta.value || null);
         if (qs.length && !confirm(`${nombrePersona(p)} pasa a ${f.modalidad.value} desde el ${fdate(f.novedad_desde.value)}.\n\nSe le quitarán ${qs.length} marca(s) de arranche por ${money(qs.reduce((s, x) => s + x.valor, 0))}. ¿Continuar?`)) return;
       }
       const r = attempt(() => guardarPersona({
         id: p?.id, grado: f.grado.value, nombre: f.nombre.value, tipo: f.tipo.value, modalidad: f.modalidad.value, estado: f.estado.value, orden: p?.orden,
         tarifas: Object.fromEntries(Object.keys(MARCAS).map(k => [k, f['t_' + k].value])),
-        novedad_desde: f.novedad_desde?.value, regreso: f.regreso?.value,
+        novedad_desde: f.novedad_desde?.value, novedad_hasta: f.novedad_hasta?.value, vuelve: f.vuelve?.value, regreso: f.regreso?.value,
       }));
       if (r) { m.querySelector('[data-close]').click(); toast(r.quitadas ? `Persona guardada; se quitaron ${r.quitadas} marca(s) por ${money(r.valorQuitado)}` : 'Persona guardada'); done(); }
       });
