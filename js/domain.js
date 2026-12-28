@@ -978,12 +978,24 @@ export function tarifaPersona(p, marca, ta = tarifasArranche()) {
 // Cada persona guarda sus novedades en ausencias: [{ modalidad, desde, hasta }] (hasta vacío = sigue).
 export const AUSENCIAS = ['PERMISO', 'VACACIONES', 'COMISION', 'NO ARRANCHA'];
 export const esAusencia = m => AUSENCIAS.includes(String(m || '').toUpperCase());
-export const novedadAbierta = p => (p?.ausencias || []).find(a => !a.hasta) || null;
+// La novedad que corresponde a la modalidad actual (la última registrada), o null si no tiene fecha.
+export const novedadActual = p => { const l = (p?.ausencias || []).slice(-1)[0]; return l && esAusencia(p?.modalidad) && l.modalidad === p.modalidad ? l : null; };
+// Compatibilidad: novedad sin término.
+export const novedadAbierta = p => { const a = novedadActual(p); return a && !a.hasta ? a : null; };
 // La novedad que cubre esa fecha, si la hay.
 export const novedadEn = (p, fecha) => (p?.ausencias || []).find(a => fecha >= a.desde && (!a.hasta || fecha <= a.hasta)) || null;
-// Para llenar o copiar marcas automáticamente: se salta a quien tiene novedad ese día, y a quien está en
-// una modalidad de novedad sin fecha registrada (cambiada antes de que existiera esta opción).
-export const saltarAlLlenar = (p, fecha) => !!novedadEn(p, fecha) || (esAusencia(p?.modalidad) && !novedadAbierta(p));
+// Modalidad de la persona en una fecha: la de la novedad ese día; después del término, la modalidad
+// a la que vuelve; si no, la de su ficha.
+export function modalidadEn(p, fecha) {
+  const nov = novedadEn(p, fecha); if (nov) return nov.modalidad;
+  const a = novedadActual(p);
+  // Antes de empezar o después del término, la persona está en su modalidad de siempre.
+  if (a && (fecha < a.desde || (a.hasta && fecha > a.hasta))) return a.vuelve || 'COMPLETO';
+  return p?.modalidad;
+}
+// Para llenar o copiar marcas automáticamente: se salta a quien ese día está en novedad, y a quien está
+// en una modalidad de novedad sin fecha registrada (cambiada antes de que existiera esta opción).
+export const saltarAlLlenar = (p, fecha) => !!novedadEn(p, fecha) || (esAusencia(p?.modalidad) && !novedadActual(p));
 // Marcas de una persona en un rango de fechas: [{ fecha, marca, valor }].
 export function marcasPersona(id, desde, hasta = null) {
   const p = get('coal_personal', id); const ta = tarifasArranche();
@@ -1010,30 +1022,38 @@ export function guardarPersona(data) {
   const prev = data.id ? get('coal_personal', data.id) : null;
   // Novedades (permiso, vacaciones, comisión, no arrancha): desde qué fecha deja de contarse el arranche.
   const ausencias = (prev?.ausencias || []).map(a => ({ ...a }));
-  const abierta = ausencias.find(a => !a.hasta);
+  // La novedad vigente: la última registrada, si la modalidad anterior era esa novedad.
+  const actual = prev && esAusencia(prev.modalidad) && ausencias.length && ausencias[ausencias.length - 1].modalidad === prev.modalidad ? ausencias[ausencias.length - 1] : null;
   const fechaOk = f => /^\d{4}-\d{2}-\d{2}$/.test(f || '');
   let quitar = null, nota = '';
   if (esAusencia(modalidad)) {
     const desde = data.novedad_desde || todayStr();
+    const hasta = data.novedad_hasta || null; // término (opcional)
     if (!fechaOk(desde)) throw new Error('Indique desde qué fecha está en ' + modalidad + '.');
-    if (abierta && abierta.modalidad === modalidad) abierta.desde = desde; // corrige la fecha
+    if (hasta && !fechaOk(hasta)) throw new Error('Revise la fecha de término.');
+    if (hasta && hasta < desde) throw new Error('La fecha de término no puede ser anterior al inicio.');
+    const vuelve = esAusencia(data.vuelve) || !data.vuelve ? (actual?.vuelve || (prev && !esAusencia(prev.modalidad) ? prev.modalidad : 'COMPLETO')) : String(data.vuelve).toUpperCase();
+    if (actual && actual.modalidad === modalidad) Object.assign(actual, { desde, hasta, vuelve }); // corrige las fechas
     else {
-      if (abierta) { if (desde <= abierta.desde) throw new Error(`La nueva novedad debe empezar después del ${abierta.desde}.`); abierta.hasta = addDays(desde, -1); }
-      ausencias.push({ modalidad, desde, hasta: null });
+      if (actual && (!actual.hasta || actual.hasta >= desde)) {
+        if (desde <= actual.desde) throw new Error(`La nueva novedad debe empezar después del ${actual.desde}.`);
+        actual.hasta = addDays(desde, -1);
+      }
+      ausencias.push({ modalidad, desde, hasta, vuelve });
     }
-    quitar = desde; nota = ` desde ${desde}`;
-  } else if (abierta) {
+    quitar = [desde, hasta]; nota = ` desde ${desde}${hasta ? ` hasta ${hasta}, luego ${vuelve}` : ''}`;
+  } else if (actual && (!actual.hasta || actual.hasta >= todayStr())) {
     const regreso = data.regreso || todayStr();
     if (!fechaOk(regreso)) throw new Error('Indique desde qué fecha vuelve a arranchar.');
-    if (regreso <= abierta.desde) throw new Error(`La fecha de regreso debe ser posterior al inicio de la novedad (${abierta.desde}).`);
-    abierta.hasta = addDays(regreso, -1); nota = `, vuelve a arranchar desde ${regreso}`;
+    if (regreso <= actual.desde) throw new Error(`La fecha de regreso debe ser posterior al inicio de la novedad (${actual.desde}).`);
+    actual.hasta = addDays(regreso, -1); nota = `, vuelve a arranchar desde ${regreso}`;
   }
   const row = { grado: unEspacio(data.grado).toUpperCase(), nombre, tipo: data.tipo, modalidad, tarifas: tar, estado: data.estado || 'activo', orden: data.orden ?? null, ausencias };
   const r = data.id ? update('coal_personal', data.id, row) : insert('coal_personal', row);
   // Se quitan sus marcas desde el inicio de la novedad: esos días no se le cobran.
   let quitadas = [];
   if (quitar) {
-    quitadas = marcasPersona(r.id, quitar);
+    quitadas = marcasPersona(r.id, quitar[0], quitar[1]);
     quitadas.forEach(x => {
       const a = arrancheDia(x.fecha); const marcas = { ...a.marcas }; delete marcas[r.id];
       update('coal_arranche', a.id, { marcas });
@@ -1051,21 +1071,24 @@ export const arrancheDia = fecha => q('coal_arranche', a => a.fecha === fecha &&
 // cambios: { personal_id: 'C' | 'M' | 'A' | '' }
 // opts.importar: carga desde el Excel (no revisa novedades ni deja auditoría por día).
 // opts.auditar: falso cuando quien llama ya deja su propia auditoría (llenar varios días).
-export function marcarArranche(fecha, cambios, { importar = false, auditar = true } = {}) {
+// opts.forzar: marcar a mano a alguien en un día de su novedad (lo confirmó el usuario; queda en la auditoría).
+export function marcarArranche(fecha, cambios, { importar = false, auditar = true, forzar = false } = {}) {
   exigir('coal.operar', 'coal');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha || '')) throw new Error('Fecha inválida.');
   const cur = arrancheDia(fecha);
   const marcas = { ...(cur?.marcas || {}) };
-  const antes = [];
+  const antes = [], forzadas = [];
   for (const [pid, m] of Object.entries(cambios)) {
     if (m && !MARCAS[m]) throw new Error(`Marca inválida: ${m}`);
     const p = get('coal_personal', pid);
     if (!p) throw new Error('Persona no encontrada.');
     const nov = m && !importar ? novedadEn(p, fecha) : null;
-    if (nov) throw new Error(`${nombrePersona(p)} está en ${nov.modalidad} desde el ${nov.desde.split('-').reverse().join('/')}: ese día no se le marca arranche. Si regresó antes, cambie su modalidad en su ficha.`);
+    if (nov && !forzar) throw new Error(`${nombrePersona(p)} está en ${nov.modalidad} desde el ${nov.desde.split('-').reverse().join('/')}: ese día no se le marca arranche. Si regresó antes, cambie su modalidad en su ficha.`);
+    if (nov) forzadas.push(`${nombrePersona(p)} ${m} (en ${nov.modalidad} desde ${nov.desde})`);
     if ((marcas[pid] || '') !== (m || '')) antes.push(`${nombrePersona(p)} ${marcas[pid] || '—'}→${m || '—'}`);
     if (m) marcas[pid] = m; else delete marcas[pid];
   }
+  if (forzadas.length) audit('Arranche marcado en día de novedad', 'coal_arranche', `${currentUnit().id}:arr:${fecha}`, `${fecha}: ${forzadas.join(', ')}`);
   // Cambios en días ya pasados: quedan en la auditoría con la marca anterior.
   if (auditar && !importar && antes.length && fecha < todayStr()) {
     audit('Arranche de día anterior modificado', 'coal_arranche', `${currentUnit().id}:arr:${fecha}`, `${fecha}: ${antes.join(', ')}`);
@@ -1109,7 +1132,7 @@ export function llenarArranche({ desde, hasta, personas = null, marca = 'modalid
     const ya = arrancheDia(f)?.marcas || {};
     const cambios = {};
     lista.forEach(p => {
-      const m = marca === 'modalidad' ? marcaModalidad(p.modalidad) : marca;
+      const m = marca === 'modalidad' ? marcaModalidad(modalidadEn(p, f)) : marca;
       if (marca === 'modalidad' && !m) return;
       if (m && saltarAlLlenar(p, f)) return; // permiso, vacaciones, comisión: no se marca
       if (!sobrescribir && ya[p.id] && m) return;
