@@ -4,6 +4,7 @@ import { q, can, currentUnit, todayStr, addDays } from '../store.js';
 import {
   personalCoal, guardarPersona, arrancheDia, marcarArranche, aportesArranche, cobroArranche, tarifasArranche, tarifaPersona,
   nombrePersona, marcaModalidad, eliminarPersona, diasConMarca, llenarArranche, esFinDeSemana, MARCAS, tiposPersonal, nombreTipo as nombreTipoRaw, ordenTipo, cuentaComo, MODALIDADES,
+  esAusencia, novedadAbierta, novedadEn, saltarAlLlenar, marcasPersona,
 } from '../domain.js';
 import { esc, money, fdate, toast, attempt, modal, exportCSV, printDoc, emptyRow, kpi } from '../ui.js';
 
@@ -98,13 +99,14 @@ export function arranche(params, el) {
       el.querySelector('#llenar')?.addEventListener('click', () => {
         const ya = arrancheDia(st.fecha)?.marcas || {};
         const cambios = {};
-        pers.filter(p => p.estado === 'activo').forEach(p => { const m = marcaModalidad(p.modalidad); if (m && !ya[p.id]) cambios[p.id] = m; });
+        pers.filter(p => p.estado === 'activo' && !saltarAlLlenar(p, st.fecha)).forEach(p => { const m = marcaModalidad(p.modalidad); if (m && !ya[p.id]) cambios[p.id] = m; });
         if (!Object.keys(cambios).length) return toast('No hay nadie más para marcar según su modalidad.');
         if (attempt(() => marcarArranche(st.fecha, cambios))) { toast(`${Object.keys(cambios).length} personas marcadas; ajuste las novedades.`); render(); }
       });
       el.querySelector('#copiar')?.addEventListener('click', () => {
         const ant = arrancheDia(addDays(st.fecha, -1))?.marcas || {};
-        const activos = new Set(pers.filter(p => p.estado === 'activo').map(p => p.id));
+        // No se copia a quien ese día está de permiso, vacaciones o comisión.
+        const activos = new Set(pers.filter(p => p.estado === 'activo' && !saltarAlLlenar(p, st.fecha)).map(p => p.id));
         const cambios = Object.fromEntries(Object.entries(ant).filter(([pid]) => activos.has(pid)));
         if (!Object.keys(cambios).length) return toast('El día anterior no tiene marcas.', true);
         if (attempt(() => marcarArranche(st.fecha, cambios))) { toast('Marcas copiadas del día anterior.'); render(); }
@@ -124,8 +126,8 @@ export function arranche(params, el) {
     const cab = dias.map(f => { const d = new Date(f + 'T12:00'); const w = d.getDay(); return `<th class="arr-d ${w === 0 || w === 6 ? 'fds' : ''}" data-irdia="${f}" title="Ver el día ${fdate(f)}">${DIAS[w]}<br>${d.getDate()}</th>`; }).join('');
     const filas = tipos.map(tp => `<tr class="arr-grupo"><td colspan="${dias.length + 5}">${nombreTipo(tp)}</td></tr>` + pers.filter(p => p.tipo === tp).map(p => {
       const c = porP[p.id];
-      return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${p.estado === 'activo' ? esc(p.modalidad || '') : p.estado === 'eliminado' ? 'ELIMINADO' : 'RETIRADO'}${opera && p.estado === 'activo' ? ` <button class="ghost sm arr-todo" data-llenar="${p.id}" title="Marcar todo el periodo">📅 todo el mes</button>` : ''}</div></td>
-        ${dias.map(f => { const m = marcas[f][p.id] || ''; return `<td class="arr-c"><button data-cel="${p.id}|${f}" data-m="${m}" class="mk mk-${m || 'x'}">${m || '·'}</button></td>`; }).join('')}
+      return `<tr><td class="arr-n"><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${p.estado === 'activo' ? esc(p.modalidad || '') + desdeTxt(p) : p.estado === 'eliminado' ? 'ELIMINADO' : 'RETIRADO'}${opera && p.estado === 'activo' ? ` <button class="ghost sm arr-todo" data-llenar="${p.id}" title="Marcar todo el periodo">📅 todo el mes</button>` : ''}</div></td>
+        ${dias.map(f => { const m = marcas[f][p.id] || ''; const nov = !m && novedadEn(p, f); return `<td class="arr-c"><button data-cel="${p.id}|${f}" data-m="${m}" class="mk mk-${m || 'x'}${nov ? ' mk-nov' : ''}" ${nov ? `title="${esc(nov.modalidad)}"` : ''}>${m || (nov ? nov.modalidad[0] : '·')}</button></td>`; }).join('')}
         <td class="num">${c?.C || ''}</td><td class="num">${c?.M || ''}</td><td class="num">${c?.A || ''}</td><td class="num"><b>${c ? money(c.valor) : ''}</b></td></tr>`;
     }).join('')).join('');
     const pie = dias.map(f => { const a = aportesArranche(f); return `<td class="num small">${a ? a.personas : ''}</td>`; }).join('');
@@ -157,7 +159,7 @@ export function arranche(params, el) {
         <a class="btn sm" href="#/coal/dia?f=${f}">Registro diario →</a></div>` : ''}
       ${tipos.map(tp => `<h3 style="margin:14px 0 6px">${nombreTipo(tp)}</h3><div class="arr-lista">
         ${pers.filter(p => p.tipo === tp).map(p => { const m = marcas[p.id] || ''; return `<div class="arr-item ${m ? 'on' : ''}">
-          <div><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}${m ? ' · ' + money(tarifaPersona(p, m, ta)) : ''}</div></div>
+          <div><a href="#" data-persona="${p.id}">${esc(nombrePersona(p))}</a><div class="small muted">${esc(p.modalidad || '')}${desdeTxt(p)}${m ? ' · ' + money(tarifaPersona(p, m, ta)) : ''}</div></div>
           <div class="seg">${Object.keys(MARCAS).map(k => `<button data-marca="${p.id}|${k}" class="${m === k ? 'on' : ''}" title="${MARCAS[k]}" ${opera ? '' : 'disabled'}>${k}</button>`).join('')}</div>
         </div>`; }).join('')}</div>`).join('')}
     </div>`;
@@ -184,6 +186,9 @@ function listaPersonal(done) {
   modal({ title: 'Personal del arranche', body: '', wide: true, onMount: m => pintar(m) });
 }
 
+// "desde el 20/12" junto a la modalidad de quien está de permiso, vacaciones o comisión.
+const desdeTxt = p => { const a = esAusencia(p.modalidad) && novedadAbierta(p); return a ? ` desde ${fdate(a.desde)}` : ''; };
+
 function personaForm(p, done) {
   const opera = can('coal.operar');
   const dis = opera ? '' : 'disabled';
@@ -194,11 +199,31 @@ function personaForm(p, done) {
       <label class="field"><span>Apellidos y nombres</span><input name="nombre" value="${esc(p?.nombre || '')}" required ${dis}></label>
       <label class="field"><span>Categoría</span><select name="tipo" ${dis}>${Object.entries(tiposPersonal()).map(([k, l]) => `<option value="${k}" ${p?.tipo === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field"><span>Modalidad</span><select name="modalidad" ${dis}>${[...new Set([...MODALIDADES, p?.modalidad].filter(Boolean))].map(m => `<option ${p?.modalidad === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+      <div class="full" id="nov"></div>
       ${Object.entries(MARCAS).map(([k, l]) => `<label class="field"><span>Tarifa propia ${l.toLowerCase()} (${k})</span><input type="number" min="0" name="t_${k}" value="${p?.tarifas?.[k] ?? ''}" placeholder="La de su categoría" ${dis}></label>`).join('')}
       <label class="field"><span>Estado</span><select name="estado" ${dis}><option value="activo">Activo</option><option value="retirado" ${p?.estado === 'retirado' ? 'selected' : ''}>Retirado (ya no arrancha)</option>${p?.estado === 'eliminado' ? '<option value="eliminado" selected>Eliminado (se conservan sus días anteriores)</option>' : ''}</select></label>
     </div></form>`,
     foot: opera ? `${p && p.estado !== 'eliminado' ? '<button class="danger" id="eliminar" style="margin-right:auto">🗑 Eliminar</button>' : ''}<button data-close>Cancelar</button><button class="primary" id="ok">Guardar</button>` : '<button data-close>Cerrar</button>',
     onMount: m => {
+      // Novedad: desde qué fecha deja de arranchar (o desde cuándo vuelve).
+      const f0 = m.querySelector('#pf'); const nov = m.querySelector('#nov');
+      const abierta = novedadAbierta(p);
+      const pintarNov = () => {
+        const mod = f0.modalidad.value;
+        if (esAusencia(mod)) {
+          const v = f0.novedad_desde?.value || (abierta && abierta.modalidad === mod ? abierta.desde : todayStr());
+          const qs = p ? marcasPersona(p.id, v) : [];
+          nov.innerHTML = `<div class="card" style="background:var(--navy-soft);border:0;margin:0">
+            <label class="field"><span>En ${esc(mod)} desde</span><input type="date" name="novedad_desde" value="${v}" ${dis}></label>
+            <p class="small" style="margin:6px 0 0">Desde ese día no se le marca ni se le cobra arranche, hasta que se cambie su modalidad.${qs.length ? ` <b>Se le quitarán ${qs.length} marca(s) ya puestas (${money(qs.reduce((s, x) => s + x.valor, 0))})</b>: ${qs.map(x => `${fdate(x.fecha).slice(0, 5)} ${x.marca}`).join(', ')}.` : ''}</p></div>`;
+          nov.querySelector('[name=novedad_desde]').onchange = pintarNov;
+        } else if (abierta) {
+          nov.innerHTML = `<div class="card" style="background:var(--navy-soft);border:0;margin:0">
+            <label class="field"><span>Vuelve a arranchar desde</span><input type="date" name="regreso" value="${f0.regreso?.value || todayStr()}" ${dis}></label>
+            <p class="small muted" style="margin:6px 0 0">Estuvo en ${esc(abierta.modalidad)} desde el ${fdate(abierta.desde)}. Los días anteriores al regreso siguen sin cobro.</p></div>`;
+        } else nov.innerHTML = '';
+      };
+      f0.modalidad.addEventListener('change', pintarNov); pintarNov();
       m.querySelector('#eliminar')?.addEventListener('click', () => {
         const n = diasConMarca(p.id), fut = diasConMarca(p.id, { futuros: true });
         if (!confirm(`¿Eliminar a ${nombrePersona(p)} de la lista de arranche?\n\nSus días anteriores (${n - fut}) se conservan en el cobro, los partes y el balance.` + (fut ? `\nSe quitarán sus marcas de ${fut} día(s) posteriores a hoy.` : ''))) return;
@@ -206,11 +231,16 @@ function personaForm(p, done) {
       });
       m.querySelector('#ok')?.addEventListener('click', () => {
       const f = m.querySelector('#pf');
+      if (f.novedad_desde && p) {
+        const qs = marcasPersona(p.id, f.novedad_desde.value);
+        if (qs.length && !confirm(`${nombrePersona(p)} pasa a ${f.modalidad.value} desde el ${fdate(f.novedad_desde.value)}.\n\nSe le quitarán ${qs.length} marca(s) de arranche por ${money(qs.reduce((s, x) => s + x.valor, 0))}. ¿Continuar?`)) return;
+      }
       const r = attempt(() => guardarPersona({
         id: p?.id, grado: f.grado.value, nombre: f.nombre.value, tipo: f.tipo.value, modalidad: f.modalidad.value, estado: f.estado.value, orden: p?.orden,
         tarifas: Object.fromEntries(Object.keys(MARCAS).map(k => [k, f['t_' + k].value])),
+        novedad_desde: f.novedad_desde?.value, regreso: f.regreso?.value,
       }));
-      if (r) { m.querySelector('[data-close]').click(); toast('Persona guardada'); done(); }
+      if (r) { m.querySelector('[data-close]').click(); toast(r.quitadas ? `Persona guardada; se quitaron ${r.quitadas} marca(s) por ${money(r.valorQuitado)}` : 'Persona guardada'); done(); }
       });
     },
   });
@@ -245,7 +275,7 @@ function llenarModal(personaId, done) {
       const resumen = () => {
         const x = leer(); let n = 0;
         for (let d = x.desde; d && x.hasta && d <= x.hasta && n < 93; d = addDays(d, 1)) if (x.finesDeSemana || !esFinDeSemana(d)) n++;
-        m.querySelector('#resumen').textContent = `${n} día(s) · ${x.personas ? '1 persona' : `${pers.length} personas`}${x.marca === 'modalidad' ? ' · quienes estén en PERMISO, VACACIONES, COMISIÓN o NO ARRANCHA no se marcan' : ''}.`;
+        m.querySelector('#resumen').textContent = `${n} día(s) · ${x.personas ? '1 persona' : `${pers.length} personas`} · quienes estén en PERMISO, VACACIONES, COMISIÓN o NO ARRANCHA no se marcan.`;
       };
       f.oninput = resumen; resumen();
       m.querySelector('#ok').onclick = () => {
