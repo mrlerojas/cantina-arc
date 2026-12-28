@@ -974,6 +974,23 @@ export function tarifaPersona(p, marca, ta = tarifasArranche()) {
   const propia = p?.tarifas?.[marca];
   return propia != null && propia !== '' ? +propia : (ta[p?.tipo] || ta.tripulacion)[marca] || 0;
 }
+// Novedades: quien está en una de estas modalidades no arrancha desde la fecha indicada.
+// Cada persona guarda sus novedades en ausencias: [{ modalidad, desde, hasta }] (hasta vacío = sigue).
+export const AUSENCIAS = ['PERMISO', 'VACACIONES', 'COMISION', 'NO ARRANCHA'];
+export const esAusencia = m => AUSENCIAS.includes(String(m || '').toUpperCase());
+export const novedadAbierta = p => (p?.ausencias || []).find(a => !a.hasta) || null;
+// La novedad que cubre esa fecha, si la hay.
+export const novedadEn = (p, fecha) => (p?.ausencias || []).find(a => fecha >= a.desde && (!a.hasta || fecha <= a.hasta)) || null;
+// Para llenar o copiar marcas automáticamente: se salta a quien tiene novedad ese día, y a quien está en
+// una modalidad de novedad sin fecha registrada (cambiada antes de que existiera esta opción).
+export const saltarAlLlenar = (p, fecha) => !!novedadEn(p, fecha) || (esAusencia(p?.modalidad) && !novedadAbierta(p));
+// Marcas de una persona en un rango de fechas: [{ fecha, marca, valor }].
+export function marcasPersona(id, desde, hasta = null) {
+  const p = get('coal_personal', id); const ta = tarifasArranche();
+  return q('coal_arranche', a => a.estado === 'activo' && a.fecha >= desde && (!hasta || a.fecha <= hasta) && MARCAS[a.marcas?.[id]])
+    .map(a => ({ fecha: a.fecha, marca: a.marcas[id], valor: tarifaPersona(p, a.marcas[id], ta) })).sort((a, b) => a.fecha.localeCompare(b.fecha));
+}
+
 // Marca por defecto según la modalidad (para llenar un día rápido).
 export const marcaModalidad = m => ({ COMPLETO: 'C', MEDIO: 'M' })[String(m || '').toUpperCase()] || '';
 
@@ -989,24 +1006,69 @@ export function guardarPersona(data) {
     const v = data.tarifas?.[k];
     if (v != null && v !== '') { if (!(+v >= 0)) throw new Error('Las tarifas no pueden ser negativas.'); tar[k] = r0(v); }
   }
-  const row = { grado: unEspacio(data.grado).toUpperCase(), nombre, tipo: data.tipo, modalidad: (data.modalidad || 'COMPLETO').toUpperCase(), tarifas: tar, estado: data.estado || 'activo', orden: data.orden ?? null };
+  const modalidad = (data.modalidad || 'COMPLETO').toUpperCase();
+  const prev = data.id ? get('coal_personal', data.id) : null;
+  // Novedades (permiso, vacaciones, comisión, no arrancha): desde qué fecha deja de contarse el arranche.
+  const ausencias = (prev?.ausencias || []).map(a => ({ ...a }));
+  const abierta = ausencias.find(a => !a.hasta);
+  const fechaOk = f => /^\d{4}-\d{2}-\d{2}$/.test(f || '');
+  let quitar = null, nota = '';
+  if (esAusencia(modalidad)) {
+    const desde = data.novedad_desde || todayStr();
+    if (!fechaOk(desde)) throw new Error('Indique desde qué fecha está en ' + modalidad + '.');
+    if (abierta && abierta.modalidad === modalidad) abierta.desde = desde; // corrige la fecha
+    else {
+      if (abierta) { if (desde <= abierta.desde) throw new Error(`La nueva novedad debe empezar después del ${abierta.desde}.`); abierta.hasta = addDays(desde, -1); }
+      ausencias.push({ modalidad, desde, hasta: null });
+    }
+    quitar = desde; nota = ` desde ${desde}`;
+  } else if (abierta) {
+    const regreso = data.regreso || todayStr();
+    if (!fechaOk(regreso)) throw new Error('Indique desde qué fecha vuelve a arranchar.');
+    if (regreso <= abierta.desde) throw new Error(`La fecha de regreso debe ser posterior al inicio de la novedad (${abierta.desde}).`);
+    abierta.hasta = addDays(regreso, -1); nota = `, vuelve a arranchar desde ${regreso}`;
+  }
+  const row = { grado: unEspacio(data.grado).toUpperCase(), nombre, tipo: data.tipo, modalidad, tarifas: tar, estado: data.estado || 'activo', orden: data.orden ?? null, ausencias };
   const r = data.id ? update('coal_personal', data.id, row) : insert('coal_personal', row);
-  audit(data.id ? 'Modificación personal arranche' : 'Personal agregado al arranche', 'coal_personal', r.id, `${nombrePersona(r)} — ${nombreTipo(r.tipo)} (${r.modalidad})`);
+  // Se quitan sus marcas desde el inicio de la novedad: esos días no se le cobran.
+  let quitadas = [];
+  if (quitar) {
+    quitadas = marcasPersona(r.id, quitar);
+    quitadas.forEach(x => {
+      const a = arrancheDia(x.fecha); const marcas = { ...a.marcas }; delete marcas[r.id];
+      update('coal_arranche', a.id, { marcas });
+    });
+  }
+  const valor = quitadas.reduce((s, x) => s + x.valor, 0);
+  audit(data.id ? 'Modificación personal arranche' : 'Personal agregado al arranche', 'coal_personal', r.id,
+    `${nombrePersona(r)} — ${nombreTipo(r.tipo)} (${r.modalidad}${nota})` + (quitadas.length ? `; se quitaron ${quitadas.length} marca(s) por $${valor.toLocaleString('es-CO')}: ${quitadas.map(x => x.fecha.slice(5) + ' ' + x.marca).join(', ')}` : ''));
+  r.quitadas = quitadas.length; r.valorQuitado = valor; // solo para el aviso en pantalla
   return r;
 }
 
 export const arrancheDia = fecha => q('coal_arranche', a => a.fecha === fecha && a.estado === 'activo')[0] || null;
 
 // cambios: { personal_id: 'C' | 'M' | 'A' | '' }
-export function marcarArranche(fecha, cambios) {
+// opts.importar: carga desde el Excel (no revisa novedades ni deja auditoría por día).
+// opts.auditar: falso cuando quien llama ya deja su propia auditoría (llenar varios días).
+export function marcarArranche(fecha, cambios, { importar = false, auditar = true } = {}) {
   exigir('coal.operar', 'coal');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha || '')) throw new Error('Fecha inválida.');
   const cur = arrancheDia(fecha);
   const marcas = { ...(cur?.marcas || {}) };
+  const antes = [];
   for (const [pid, m] of Object.entries(cambios)) {
     if (m && !MARCAS[m]) throw new Error(`Marca inválida: ${m}`);
-    if (!get('coal_personal', pid)) throw new Error('Persona no encontrada.');
+    const p = get('coal_personal', pid);
+    if (!p) throw new Error('Persona no encontrada.');
+    const nov = m && !importar ? novedadEn(p, fecha) : null;
+    if (nov) throw new Error(`${nombrePersona(p)} está en ${nov.modalidad} desde el ${nov.desde.split('-').reverse().join('/')}: ese día no se le marca arranche. Si regresó antes, cambie su modalidad en su ficha.`);
+    if ((marcas[pid] || '') !== (m || '')) antes.push(`${nombrePersona(p)} ${marcas[pid] || '—'}→${m || '—'}`);
     if (m) marcas[pid] = m; else delete marcas[pid];
+  }
+  // Cambios en días ya pasados: quedan en la auditoría con la marca anterior.
+  if (auditar && !importar && antes.length && fecha < todayStr()) {
+    audit('Arranche de día anterior modificado', 'coal_arranche', `${currentUnit().id}:arr:${fecha}`, `${fecha}: ${antes.join(', ')}`);
   }
   // Id fijo por fecha: dos dispositivos marcando el mismo día escriben sobre el mismo registro.
   const row = cur ? update('coal_arranche', cur.id, { marcas }) : insert('coal_arranche', { id: `${currentUnit().id}:arr:${fecha}`, fecha, marcas });
@@ -1049,11 +1111,12 @@ export function llenarArranche({ desde, hasta, personas = null, marca = 'modalid
     lista.forEach(p => {
       const m = marca === 'modalidad' ? marcaModalidad(p.modalidad) : marca;
       if (marca === 'modalidad' && !m) return;
+      if (m && saltarAlLlenar(p, f)) return; // permiso, vacaciones, comisión: no se marca
       if (!sobrescribir && ya[p.id] && m) return;
       if ((ya[p.id] || '') !== m) cambios[p.id] = m;
     });
     if (!Object.keys(cambios).length) continue;
-    marcarArranche(f, cambios);
+    marcarArranche(f, cambios, { auditar: false });
     dias++; marcas += Object.keys(cambios).length;
   }
   if (dias) audit('Arranche llenado por periodo', 'coal_arranche', '', `${desde} a ${hasta}: ${marca === 'modalidad' ? 'según modalidad' : marca ? MARCAS[marca] : 'borrar'}, ${lista.length} persona(s), ${marcas} casillas`);
@@ -1161,7 +1224,7 @@ export function importarCoal({ personas = [], marcasDesde = null, marcasHasta = 
       const antes = arrancheDia(f);
       const hay = Object.values(cambios).some(Boolean);
       if (!hay && !antes) continue;
-      marcarArranche(f, cambios);
+      marcarArranche(f, cambios, { importar: true });
       res.dias++; res.marcas += Object.values(cambios).filter(Boolean).length;
     }
   }
